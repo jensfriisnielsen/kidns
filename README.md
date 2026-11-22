@@ -114,8 +114,15 @@ nixos-rebuild switch --flake .#kidns --target-host <tailscale-ip-or-hostname> --
   tailnet) - not set up by this repo.
 - **Technitium first-run**: after first boot, open `http://<pi>:5380`, complete the setup
   wizard, then mint an API token for the glue service (Technitium's UI has a "Create API
-  Token" option) and put it in the secrets file above. Also enable a query-log storage
-  app (e.g. "Query Logs (Sqlite)") from Technitium's Apps store - the alerter needs it.
+  Token" option) and put it in the secrets file above.
+- **Install the "Advanced Blocking" app** (Apps > App Store > "Advanced Blocking" >
+  Install): **confirmed empirically this is NOT bundled by default** - a fresh Technitium
+  instance's `/api/apps/list` is empty, and the whole per-device/per-profile policy model
+  in this project depends on this app (it's what maps client IP -> named group with its
+  own blocklists/schedule). Also enable a query-log storage app (e.g. "Query Logs
+  (Sqlite)") from the same store - the alerter needs it. Both require the Pi to have
+  normal outbound internet access, since Technitium resolves app-store hostnames itself
+  rather than via the host's resolver.
 - **Blocklist catalog**: seed `POST /api/v1/blocklists` with a few starter entries once
   the glue API is up, e.g.:
   - Ads/trackers: Steven Black's Unified Hosts -
