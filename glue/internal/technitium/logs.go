@@ -1,0 +1,79 @@
+package technitium
+
+import (
+	"context"
+	"fmt"
+	"net/url"
+	"strings"
+	"time"
+)
+
+// LogEntry is one DNS query log entry, normalized from Technitium's query-log response.
+//
+// TODO(verify): exact /api/logs/query parameter names (clientIpAddress/qname/rcode/start/
+// end) and response field names/pagination were reconstructed from documentation review,
+// not a live instance. Requires a query-log storage app (e.g. QueryLogsSqliteApp) enabled
+// in Technitium for this endpoint to return anything.
+type LogEntry struct {
+	Timestamp time.Time `json:"timestamp"`
+	ClientIP  string    `json:"client_ip"`
+	QName     string    `json:"qname"`
+	QType     string    `json:"qtype"`
+	Blocked   bool      `json:"blocked"`
+}
+
+type rawLogEntry struct {
+	Timestamp string `json:"timestamp"`
+	ClientIP  string `json:"clientIpAddress"`
+	QName     string `json:"qname"`
+	QType     string `json:"qtype"`
+	RCODE     string `json:"rcode"`
+	Blocked   bool   `json:"blocked"` // TODO(verify): confirm field name/presence; some
+	// Technitium versions may only expose rcode == "Refused"/"NXDOMAIN" style blocking
+	// signals rather than an explicit boolean - adjust isBlocked() below if so.
+}
+
+type rawLogResponse struct {
+	Response struct {
+		Entries []rawLogEntry `json:"entries"`
+	} `json:"response"`
+}
+
+// QueryLogs returns log entries with a timestamp in [start, end], newest last.
+func (c *Client) QueryLogs(ctx context.Context, start, end time.Time) ([]LogEntry, error) {
+	q := url.Values{
+		"start": {start.UTC().Format(time.RFC3339)},
+		"end":   {end.UTC().Format(time.RFC3339)},
+	}
+
+	var resp rawLogResponse
+	if err := c.get(ctx, "/api/logs/query", q, &resp); err != nil {
+		return nil, fmt.Errorf("querying logs: %w", err)
+	}
+
+	out := make([]LogEntry, 0, len(resp.Response.Entries))
+	for _, e := range resp.Response.Entries {
+		ts, err := time.Parse(time.RFC3339, e.Timestamp)
+		if err != nil {
+			// Skip entries we can't timestamp rather than failing the whole poll.
+			continue
+		}
+		out = append(out, LogEntry{
+			Timestamp: ts,
+			ClientIP:  e.ClientIP,
+			QName:     e.QName,
+			QType:     e.QType,
+			Blocked:   e.Blocked || isBlockedRcode(e.RCODE),
+		})
+	}
+	return out, nil
+}
+
+func isBlockedRcode(rcode string) bool {
+	switch strings.ToUpper(rcode) {
+	case "NXDOMAIN", "REFUSED":
+		return true
+	default:
+		return false
+	}
+}

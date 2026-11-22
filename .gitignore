@@ -1,0 +1,14 @@
+# Nix
+result
+result-*
+
+# Go
+glue/glue
+glue/*.db
+glue/*.db-wal
+glue/*.db-shm
+*.db
+
+# Secrets - never commit these
+secrets.env
+*.secrets.env

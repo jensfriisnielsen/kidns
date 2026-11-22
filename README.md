@@ -1,0 +1,142 @@
+# parental-dns
+
+Self-hosted, FOSS DNS-based parental controls: [Technitium DNS Server](https://technitium.com/dns/)
+as the resolver, plus a small Go "glue" service that adds what Technitium doesn't have
+natively - a device/profile model, weekly schedules, temporary overrides, a kill switch,
+and real-time alerting via [ntfy](https://ntfy.sh/) - all deployed as a NixOS flake.
+
+**Status: freshly generated, not yet build-verified.** This was written in an environment
+without `nix` or `go` available, so neither `nix flake check` nor `go build` has been run
+against it. Treat it as a strong first draft. See "First things to do on a real machine"
+below - do that before anything else.
+
+## How it works
+
+- **Technitium DNS Server** runs via nixpkgs's own native `services.technitium-dns-server`
+  module (no container). It does DNS resolution and per-client policy via its bundled
+  "Advanced Blocking" app, which maps client IP -> named group, each with its own
+  blocklists/allowlists.
+- **The glue service** (`glue/`, a single Go binary) adds:
+  - A **device/profile model**: a profile (ruleset) is assigned to a device (by IP); you
+    switch a device's active profile with one API call.
+  - **Weekly recurring schedules** and **temporary overrides** (pause / allow-until),
+    since Technitium has no built-in scheduler - the glue service re-evaluates every
+    ~30s and pushes `enableBlocking` changes to Technitium's Advanced Blocking config.
+  - A **kill switch** (pause everything).
+  - **Real-time alerts to ntfy** when a restricted device queries a blocked domain,
+    deduplicated so you don't get the same alert twice (Technitium has no webhooks, so
+    this polls its query log every ~15s).
+  - A **REST API** (phase 1) and, eventually, an embedded mobile-friendly web UI (phase 2
+    - not yet built; see `plan` in the originating conversation / repo history for the
+    intended htmx-based approach).
+
+Policy is **DNS-only, best-effort** by design (no firewall-level anti-circumvention) and
+the OpenWrt router's DHCP configuration is **never touched automatically** - you manage
+device IP reservations yourself in OpenWrt's own UI; the glue service only manages the
+Technitium side of the IP-to-profile mapping.
+
+## Repo layout
+
+```
+flake.nix                          # nix flake: packages.glue, nixosModules.*, nixosConfigurations.pi-dns
+nixos/
+  modules/technitium.nix           # thin wrapper enabling services.technitium-dns-server
+  modules/glue.nix                 # services.parental-dns-glue.* options + systemd unit
+  modules/profile.nix              # services.parental-dns.enable - wires both together
+  hosts/pi-dns/                    # the actual host config (fill in the placeholders)
+  tests/integration.nix            # NixOS VM test (nix flake check)
+pkgs/glue.nix                      # buildGoModule derivation for the glue binary
+glue/                              # the Go glue service
+  cmd/glue/main.go
+  internal/{config,store,technitium,scheduler,alerter,api}/
+```
+
+## First things to do on a real machine
+
+Since this was built without a working toolchain, do these in order on a machine with
+`nix` and `go`:
+
+1. `cd glue && go mod tidy` - resolves dependencies and generates `go.sum`. Fix any
+   compile errors that surface (there's a reasonable chance of small mistakes; nothing
+   here was compile-checked).
+2. `go build ./...` inside `glue/` - should succeed once (1) is clean.
+3. `nix build .#glue` at the repo root - will fail with the *real* `vendorHash`; copy it
+   into `pkgs/glue.nix` (currently `lib.fakeHash`), then build again.
+4. `nix flake check` - runs the VM integration test in `nixos/tests/integration.nix`.
+   Several steps in that test are marked `TODO(verify)` because they depend on
+   Technitium's exact first-run bootstrap and API response shapes, which weren't
+   confirmed against a live instance - fix those up as they surface.
+5. On the actual Raspberry Pi: install NixOS, then run `nixos-generate-config` and
+   replace the placeholder `nixos/hosts/pi-dns/hardware-configuration.nix` with the real
+   output. Fill in `nixos/hosts/pi-dns/default.nix`'s `ntfyUrl`/`ntfyTopic` and anything
+   else marked `NOTE(verify)` (hostname, networking, stateVersion, etc. - whatever your
+   base NixOS-on-ARM image needs that wasn't part of this project's settled scope).
+6. `nix flake lock` (or `nix flake update`) to generate a real `flake.lock` - none is
+   committed here.
+
+## Secrets
+
+Create, by hand, on the target machine (root-owned, mode 0400, **never committed**):
+
+```
+# /etc/parental-dns-glue/secrets.env
+TECHNITIUM_API_TOKEN=<mint this in Technitium's web console after its first-run setup>
+NTFY_AUTH_TOKEN=<optional - omit if your ntfy topic needs no auth>
+GLUE_SHARED_PASSWORD_HASH=<hex sha256 of your shared household password>
+```
+
+Compute the password hash with e.g. `printf '%s' 'your-password' | sha256sum | cut -d' ' -f1`.
+
+This file is loaded via systemd `LoadCredential`, so it's readable by the glue service's
+`DynamicUser` without being world-readable on disk. The path is configurable via
+`services.parental-dns-glue.secretsFile` (default shown above).
+
+## Deploying
+
+```
+nixos-rebuild switch --flake .#pi-dns --target-host <tailscale-ip-or-hostname> --use-remote-sudo
+```
+
+## One-time manual setup (outside this repo, by design)
+
+- **OpenWrt DHCP reservations**: for each device you want policy to apply to, give it a
+  static IP reservation in OpenWrt's own UI, keyed by MAC. The glue service's device
+  model binds to that stable IP - it does not configure OpenWrt.
+- **Point your network's DNS at the Pi** (in OpenWrt, or per-device) - how you do this is
+  up to your existing setup.
+- **Tailscale**: assumed already running on the Pi (or reachable via your existing
+  tailnet) - not set up by this repo.
+- **Technitium first-run**: after first boot, open `http://<pi>:5380`, complete the setup
+  wizard, then mint an API token for the glue service (Technitium's UI has a "Create API
+  Token" option) and put it in the secrets file above. Also enable a query-log storage
+  app (e.g. "Query Logs (Sqlite)") from Technitium's Apps store - the alerter needs it.
+- **Blocklist catalog**: seed `POST /api/v1/blocklists` with a few starter entries once
+  the glue API is up, e.g.:
+  - Ads/trackers: Steven Black's Unified Hosts -
+    `https://raw.githubusercontent.com/StevenBlack/hosts/master/hosts` (kind: `hosts`)
+  - Adult content: Steven Black's porn variant -
+    `https://raw.githubusercontent.com/StevenBlack/hosts/master/alternates/porn/hosts`
+  - Social media: Steven Black's social variant -
+    `https://raw.githubusercontent.com/StevenBlack/hosts/master/alternates/social/hosts`
+  - **Video/streaming and gaming have no good wholesale public blocklist** (curated lists
+    block ads *within* these services, not the services themselves) - handle these via a
+    profile's `custom_blocked_domains` instead, e.g. `youtube.com`, `googlevideo.com`,
+    `netflix.com`, `twitch.tv`, `steampowered.com` (verify current hostnames before
+    relying on them).
+  - Verify all of the above URLs still resolve/are current before relying on them.
+
+## Known gaps / punch list
+
+- `pkgs/glue.nix`'s `vendorHash` is a placeholder (`lib.fakeHash`) - see step 3 above.
+- `flake.lock` is not committed - generate it on a real machine (step 6 above).
+- `nixos/hosts/pi-dns/hardware-configuration.nix` is a non-functional placeholder -
+  replace it entirely (step 5 above).
+- Technitium's Advanced Blocking app's exact JSON config shape
+  (`internal/technitium/advancedblocking.go`) and the query-log API's exact shape
+  (`internal/technitium/logs.go`) were reconstructed from documentation review, not a
+  live instance - verify both against a running Technitium server.
+- The mobile web UI (phase 2) is not yet implemented - the API is complete and usable via
+  curl/any HTTP client in the meantime.
+- Password hashing for the shared login is a plain SHA-256 compare (stdlib-only, no
+  external dependency to vendor-verify here) - fine behind Tailscale/LAN for a household
+  tool, but swap in `golang.org/x/crypto/bcrypt` if you want slower, salted hashing.
