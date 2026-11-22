@@ -8,10 +8,10 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/jef/parental-dns-glue/internal/config"
-	"github.com/jef/parental-dns-glue/internal/scheduler"
-	"github.com/jef/parental-dns-glue/internal/store"
-	"github.com/jef/parental-dns-glue/internal/technitium"
+	"github.com/jef/kidns/internal/config"
+	"github.com/jef/kidns/internal/scheduler"
+	"github.com/jef/kidns/internal/store"
+	"github.com/jef/kidns/internal/technitium"
 )
 
 type Server struct {

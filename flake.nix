@@ -1,5 +1,5 @@
 {
-  description = "Self-hosted DNS parental controls: Technitium DNS Server + a Go glue service (scheduling, device/profile model, alerting)";
+  description = "kidns: self-hosted DNS parental controls (Technitium DNS Server + a Go glue service for scheduling, device/profile model, alerting)";
 
   inputs = {
     # NOTE(verify): pin to whatever nixos-unstable/24.11 rev you actually want on a real
@@ -13,11 +13,11 @@
   outputs = { self, nixpkgs, flake-utils }:
     let
       supportedSystems = [ "x86_64-linux" "aarch64-linux" ];
-      # Provides pkgs.parental-dns-glue (consumed by nixos/modules/glue.nix's default
-      # `package` option) from this flake's own build of the glue binary for that system.
-      glueOverlayModule = system: {
+      # Provides pkgs.kidns (consumed by nixos/modules/glue.nix's default `package`
+      # option) from this flake's own build of the kidns binary for that system.
+      kidnsOverlayModule = system: {
         nixpkgs.overlays = [
-          (final: prev: { parental-dns-glue = self.packages.${system}.glue; })
+          (final: prev: { kidns = self.packages.${system}.kidns; })
         ];
       };
     in
@@ -26,8 +26,8 @@
         pkgs = import nixpkgs { inherit system; };
       in
       {
-        packages.glue = pkgs.callPackage ./pkgs/glue.nix { };
-        packages.default = self.packages.${system}.glue;
+        packages.kidns = pkgs.callPackage ./pkgs/kidns.nix { };
+        packages.default = self.packages.${system}.kidns;
 
         devShells.default = pkgs.mkShell {
           packages = [ pkgs.go pkgs.gopls pkgs.gotools pkgs.sqlite ];
@@ -37,22 +37,22 @@
           inherit pkgs;
           inherit (pkgs) lib;
           nixosModules = [
-            self.nixosModules.parental-dns
-            (glueOverlayModule system)
+            self.nixosModules.kidns
+            (kidnsOverlayModule system)
           ];
         };
       }
     ) // {
       nixosModules.technitium = import ./nixos/modules/technitium.nix;
       nixosModules.glue = import ./nixos/modules/glue.nix;
-      nixosModules.parental-dns = import ./nixos/modules/profile.nix;
+      nixosModules.kidns = import ./nixos/modules/profile.nix;
 
-      nixosConfigurations.pi-dns = nixpkgs.lib.nixosSystem {
+      nixosConfigurations.kidns = nixpkgs.lib.nixosSystem {
         system = "aarch64-linux";
         modules = [
-          self.nixosModules.parental-dns
-          (glueOverlayModule "aarch64-linux")
-          ./nixos/hosts/pi-dns/default.nix
+          self.nixosModules.kidns
+          (kidnsOverlayModule "aarch64-linux")
+          ./nixos/hosts/kidns/default.nix
         ];
       };
     };

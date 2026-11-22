@@ -5,7 +5,7 @@ import (
 	"net/http"
 	"time"
 
-	"github.com/jef/parental-dns-glue/internal/store"
+	"github.com/jef/kidns/internal/store"
 )
 
 type profileRequest struct {

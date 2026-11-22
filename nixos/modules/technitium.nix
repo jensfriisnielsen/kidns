@@ -1,7 +1,7 @@
 { config, lib, pkgs, ... }:
 with lib;
 let
-  cfg = config.services.parental-dns-technitium;
+  cfg = config.services.kidns-technitium;
 in
 {
   # Thin wrapper over nixpkgs's own native `services.technitium-dns-server` module
@@ -9,8 +9,8 @@ in
   # systemd unit with DynamicUser + CAP_NET_BIND_SERVICE only). We deliberately do not
   # reimplement or fork that module - we just turn it on with sane defaults for this project.
 
-  options.services.parental-dns-technitium = {
-    enable = mkEnableOption "Technitium DNS Server for the parental-dns stack";
+  options.services.kidns-technitium = {
+    enable = mkEnableOption "Technitium DNS Server for the kidns stack";
   };
 
   config = mkIf cfg.enable {

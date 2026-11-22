@@ -10,8 +10,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/jef/parental-dns-glue/internal/store"
-	"github.com/jef/parental-dns-glue/internal/technitium"
+	"github.com/jef/kidns/internal/store"
+	"github.com/jef/kidns/internal/technitium"
 )
 
 const cursorKey = "log_poll_cursor"

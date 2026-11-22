@@ -2,20 +2,20 @@
 {
   imports = [ ./hardware-configuration.nix ];
 
-  services.parental-dns.enable = true;
+  services.kidns.enable = true;
 
   # --- Fill these in for your actual setup ---
 
   # Your existing ntfy endpoint (assumed already running, per the brief).
-  services.parental-dns-glue.ntfyUrl = "https://CHANGE-ME.example.ts.net";
-  services.parental-dns-glue.ntfyTopic = "CHANGE-ME-topic";
+  services.kidns-glue.ntfyUrl = "https://CHANGE-ME.example.ts.net";
+  services.kidns-glue.ntfyTopic = "CHANGE-ME-topic";
 
   # Root-owned, mode 0400 file outside git. See README.md "Secrets" section for its format
-  # and how to create it. Defaults to /etc/parental-dns-glue/secrets.env if you don't set
+  # and how to create it. Defaults to /etc/kidns-glue/secrets.env if you don't set
   # this explicitly - either way, create that file by hand on the Pi, never in this repo.
-  # services.parental-dns-glue.secretsFile = "/etc/parental-dns-glue/secrets.env";
+  # services.kidns-glue.secretsFile = "/etc/kidns-glue/secrets.env";
 
-  networking.hostName = "pi-dns";
+  networking.hostName = "kidns";
 
   # NOTE(verify): networking beyond hostName (interface config, whether you use DHCP or a
   # static address for the Pi itself, SSH access, your user account, Tailscale service

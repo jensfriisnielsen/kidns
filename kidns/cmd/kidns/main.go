@@ -1,5 +1,5 @@
-// Command glue runs the parental-dns glue service: a scheduler, a log-poll alerter, and
-// a REST API + (eventually) mobile UI, all driving a local Technitium DNS Server.
+// Command kidns runs the kidns glue service: a scheduler, a log-poll alerter, and a REST
+// API + (eventually) mobile UI, all driving a local Technitium DNS Server.
 package main
 
 import (
@@ -13,12 +13,12 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/jef/parental-dns-glue/internal/alerter"
-	"github.com/jef/parental-dns-glue/internal/api"
-	"github.com/jef/parental-dns-glue/internal/config"
-	"github.com/jef/parental-dns-glue/internal/scheduler"
-	"github.com/jef/parental-dns-glue/internal/store"
-	"github.com/jef/parental-dns-glue/internal/technitium"
+	"github.com/jef/kidns/internal/alerter"
+	"github.com/jef/kidns/internal/api"
+	"github.com/jef/kidns/internal/config"
+	"github.com/jef/kidns/internal/scheduler"
+	"github.com/jef/kidns/internal/store"
+	"github.com/jef/kidns/internal/technitium"
 )
 
 var version = "dev" // overridden via -ldflags at build time, see pkgs/glue.nix

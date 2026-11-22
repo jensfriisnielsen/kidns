@@ -8,26 +8,26 @@
 { pkgs, lib, nixosModules }:
 
 pkgs.testers.nixosTest {
-  name = "parental-dns-integration";
+  name = "kidns-integration";
 
   nodes.machine = { config, pkgs, ... }: {
     imports = nixosModules;
 
-    services.parental-dns.enable = true;
-    services.parental-dns-glue.ntfyUrl = "http://127.0.0.1:9999";
-    services.parental-dns-glue.ntfyTopic = "test";
+    services.kidns.enable = true;
+    services.kidns-glue.ntfyUrl = "http://127.0.0.1:9999";
+    services.kidns-glue.ntfyTopic = "test";
 
     # Test-only stub secrets file. NEVER do this on a real deploy - see glue.nix's
     # secretsFile option docs; on a real machine this file is created by hand, root-owned,
     # mode 0400, outside git.
-    environment.etc."parental-dns-glue/secrets.env" = {
+    environment.etc."kidns-glue/secrets.env" = {
       text = ''
         TECHNITIUM_API_TOKEN=test-token-placeholder
         GLUE_SHARED_PASSWORD_HASH=${builtins.hashString "sha256" "test-password"}
       '';
       mode = "0444"; # relaxed only because this is a throwaway test VM
     };
-    services.parental-dns-glue.secretsFile = "/etc/parental-dns-glue/secrets.env";
+    services.kidns-glue.secretsFile = "/etc/kidns-glue/secrets.env";
 
     # Trivial stub "ntfy" endpoint for step 7 (alert dedup), so the test doesn't need a
     # real ntfy instance.
@@ -44,7 +44,7 @@ pkgs.testers.nixosTest {
   testScript = ''
     machine.start()
     machine.wait_for_unit("technitium-dns-server.service")
-    machine.wait_for_unit("parental-dns-glue.service")
+    machine.wait_for_unit("kidns-glue.service")
     machine.wait_for_open_port(53)
     machine.wait_for_open_port(5380)
     machine.wait_for_open_port(8080)

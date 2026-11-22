@@ -1,4 +1,4 @@
-# parental-dns
+# kidns
 
 Self-hosted, FOSS DNS-based parental controls: [Technitium DNS Server](https://technitium.com/dns/)
 as the resolver, plus a small Go "glue" service that adds what Technitium doesn't have
@@ -7,8 +7,8 @@ and real-time alerting via [ntfy](https://ntfy.sh/) - all deployed as a NixOS fl
 
 **Status: build-verified, not yet hardware-verified.** `go build ./... ` / `go vet ./...`
 pass, the binary was smoke-tested end-to-end (login, profile/device CRUD, kill switch,
-graceful handling of an unreachable Technitium), `nix flake show`/`nix build .#glue`
-succeed with a real `vendorHash`, and the full `pi-dns` NixOS system config evaluates
+graceful handling of an unreachable Technitium), `nix flake show`/`nix build .#kidns`
+succeed with a real `vendorHash`, and the full `kidns` NixOS system config evaluates
 cleanly given a real `fileSystems`/bootloader config. What's *not* verified: the actual
 `nixosTest` VM run (`nix flake check`, which boots Technitium + glue together in a VM -
 left running in the background, may still be in progress), and anything that needs real
@@ -21,7 +21,7 @@ See "First things to do on a real machine" below for what's left.
   module (no container). It does DNS resolution and per-client policy via its bundled
   "Advanced Blocking" app, which maps client IP -> named group, each with its own
   blocklists/allowlists.
-- **The glue service** (`glue/`, a single Go binary) adds:
+- **The glue service** (`kidns/`, a single Go binary called `kidns`) adds:
   - A **device/profile model**: a profile (ruleset) is assigned to a device (by IP); you
     switch a device's active profile with one API call.
   - **Weekly recurring schedules** and **temporary overrides** (pause / allow-until),
@@ -43,41 +43,38 @@ Technitium side of the IP-to-profile mapping.
 ## Repo layout
 
 ```
-flake.nix                          # nix flake: packages.glue, nixosModules.*, nixosConfigurations.pi-dns
+flake.nix                      # nix flake: packages.kidns, nixosModules.*, nixosConfigurations.kidns
 nixos/
-  modules/technitium.nix           # thin wrapper enabling services.technitium-dns-server
-  modules/glue.nix                 # services.parental-dns-glue.* options + systemd unit
-  modules/profile.nix              # services.parental-dns.enable - wires both together
-  hosts/pi-dns/                    # the actual host config (fill in the placeholders)
-  tests/integration.nix            # NixOS VM test (nix flake check)
-pkgs/glue.nix                      # buildGoModule derivation for the glue binary
-glue/                              # the Go glue service
-  cmd/glue/main.go
+  modules/technitium.nix       # thin wrapper enabling services.technitium-dns-server
+  modules/glue.nix             # services.kidns-glue.* options + systemd unit
+  modules/profile.nix          # services.kidns.enable - wires both together
+  hosts/kidns/                 # the actual host config (fill in the placeholders)
+  tests/integration.nix        # NixOS VM test (nix flake check)
+pkgs/kidns.nix                 # buildGoModule derivation for the kidns binary
+kidns/                         # the Go glue service (module github.com/jef/kidns)
+  cmd/kidns/main.go
   internal/{config,store,technitium,scheduler,alerter,api}/
 ```
 
 ## First things to do on a real machine
 
-Since this was built without a working toolchain, do these in order on a machine with
-`nix` and `go`:
-
 Steps 1-3 and 6 below are already done and committed (verified via an actual `nix`/`go`
 toolchain). What's left:
 
-1. ~~`cd glue && go mod tidy`~~ - done; `go.sum` is committed.
-2. ~~`go build ./...` / `go vet ./...` inside `glue/`~~ - both pass.
-3. ~~`nix build .#glue`~~ - builds a static binary; `vendorHash` in `pkgs/glue.nix` is the
+1. ~~`cd kidns && go mod tidy`~~ - done; `go.sum` is committed.
+2. ~~`go build ./...` / `go vet ./...` inside `kidns/`~~ - both pass.
+3. ~~`nix build .#kidns`~~ - builds a static binary; `vendorHash` in `pkgs/kidns.nix` is the
    real one.
 4. `nix flake check` - runs the VM integration test in `nixos/tests/integration.nix`.
    Several steps in that test are marked `TODO(verify)` because they depend on
    Technitium's exact first-run bootstrap and API response shapes, which weren't
    confirmed against a live instance - check its actual result and fix those up as they
-   surface. (An earlier bug where the test didn't pick up `pkgs.parental-dns-glue` - the
-   overlay providing it was only wired into `nixosConfigurations.pi-dns`, not
+   surface. (An earlier bug where the test didn't pick up `pkgs.kidns-glue` - the
+   overlay providing it was only wired into `nixosConfigurations.kidns`, not
    `checks.integration` - has been fixed in `flake.nix`.)
 5. On the actual Raspberry Pi: install NixOS, then run `nixos-generate-config` and
-   replace the placeholder `nixos/hosts/pi-dns/hardware-configuration.nix` with the real
-   output. Fill in `nixos/hosts/pi-dns/default.nix`'s `ntfyUrl`/`ntfyTopic` and anything
+   replace the placeholder `nixos/hosts/kidns/hardware-configuration.nix` with the real
+   output. Fill in `nixos/hosts/kidns/default.nix`'s `ntfyUrl`/`ntfyTopic` and anything
    else marked `NOTE(verify)` (hostname, networking, stateVersion, etc. - whatever your
    base NixOS-on-ARM image needs that wasn't part of this project's settled scope).
 6. ~~`nix flake lock`~~ - done; `flake.lock` is committed (pinned to a `nixos-unstable`
@@ -88,7 +85,7 @@ toolchain). What's left:
 Create, by hand, on the target machine (root-owned, mode 0400, **never committed**):
 
 ```
-# /etc/parental-dns-glue/secrets.env
+# /etc/kidns-glue/secrets.env
 TECHNITIUM_API_TOKEN=<mint this in Technitium's web console after its first-run setup>
 NTFY_AUTH_TOKEN=<optional - omit if your ntfy topic needs no auth>
 GLUE_SHARED_PASSWORD_HASH=<hex sha256 of your shared household password>
@@ -98,12 +95,12 @@ Compute the password hash with e.g. `printf '%s' 'your-password' | sha256sum | c
 
 This file is loaded via systemd `LoadCredential`, so it's readable by the glue service's
 `DynamicUser` without being world-readable on disk. The path is configurable via
-`services.parental-dns-glue.secretsFile` (default shown above).
+`services.kidns-glue.secretsFile` (default shown above).
 
 ## Deploying
 
 ```
-nixos-rebuild switch --flake .#pi-dns --target-host <tailscale-ip-or-hostname> --use-remote-sudo
+nixos-rebuild switch --flake .#kidns --target-host <tailscale-ip-or-hostname> --use-remote-sudo
 ```
 
 ## One-time manual setup (outside this repo, by design)
@@ -138,15 +135,15 @@ nixos-rebuild switch --flake .#pi-dns --target-host <tailscale-ip-or-hostname> -
 
 Verified so far (on a machine with `nix`/`go` available): `go build ./...` and
 `go vet ./...` pass; the binary was smoke-tested live (login, profile/device CRUD, kill
-switch, graceful errors when Technitium is unreachable); `nix build .#glue` succeeds with
-a real `vendorHash`; `flake.lock` is committed; the full `pi-dns` NixOS config evaluates
+switch, graceful errors when Technitium is unreachable); `nix build .#kidns` succeeds with
+a real `vendorHash`; `flake.lock` is committed; the full `kidns` NixOS config evaluates
 cleanly given a real `fileSystems`/bootloader config.
 
 Still open:
 
-- `nixos/hosts/pi-dns/hardware-configuration.nix` is a non-functional placeholder -
+- `nixos/hosts/kidns/hardware-configuration.nix` is a non-functional placeholder -
   replace it entirely (step 5 above). Until you do, `nix flake check` will correctly fail
-  on `nixosConfigurations.pi-dns` with "fileSystems does not specify your root file
+  on `nixosConfigurations.kidns` with "fileSystems does not specify your root file
   system" / no bootloader configured - that's expected, not a bug in this repo.
 - The `nixos/tests/integration.nix` VM test (run via `nix build .#checks.<system>.integration`
   or `nix flake check`) was still running in CI/background as of this writing - check its

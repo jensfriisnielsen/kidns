@@ -1,10 +1,10 @@
 { lib, buildGoModule, ... }:
 
 buildGoModule rec {
-  pname = "parental-dns-glue";
+  pname = "kidns";
   version = "0.1.0";
 
-  src = lib.cleanSource ../glue;
+  src = lib.cleanSource ../kidns;
 
   vendorHash = "sha256-FxgeYuorQgdiU2go/9y3rTAFkdf5I16rSRXLX/9XWQQ=";
 
@@ -12,7 +12,7 @@ buildGoModule rec {
   # cross-compiling to aarch64-linux from an x86_64 dev machine straightforward.
   env.CGO_ENABLED = 0;
 
-  subPackages = [ "cmd/glue" ];
+  subPackages = [ "cmd/kidns" ];
 
   ldflags = [
     "-s"
@@ -23,6 +23,6 @@ buildGoModule rec {
   meta = with lib; {
     description = "Scheduler, alerter, REST API and mobile UI glue for Technitium-based DNS parental controls";
     license = licenses.mit; # NOTE: pick whatever license you actually want for your own code.
-    mainProgram = "glue";
+    mainProgram = "kidns";
   };
 }

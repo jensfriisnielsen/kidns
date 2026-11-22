@@ -4,7 +4,7 @@ import (
 	"net/http"
 	"time"
 
-	"github.com/jef/parental-dns-glue/internal/store"
+	"github.com/jef/kidns/internal/store"
 )
 
 // createOverrideRequest supports two shapes, matching the product requirement of a quick

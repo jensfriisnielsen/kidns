@@ -1,4 +1,4 @@
-module github.com/jef/parental-dns-glue
+module github.com/jef/kidns
 
 go 1.23
 

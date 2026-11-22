@@ -1,24 +1,24 @@
 { config, lib, pkgs, ... }:
 with lib;
 let
-  cfg = config.services.parental-dns-glue;
+  cfg = config.services.kidns-glue;
 in
 {
-  options.services.parental-dns-glue = {
-    enable = mkEnableOption "the parental-dns glue service (scheduler, alerter, REST API + mobile UI)";
+  options.services.kidns-glue = {
+    enable = mkEnableOption "the kidns glue service (scheduler, alerter, REST API + mobile UI)";
 
     package = mkOption {
       type = types.package;
-      default = pkgs.parental-dns-glue or (throw ''
-        services.parental-dns-glue.package was not set, and pkgs.parental-dns-glue is not
-        available (no overlay providing it). Either:
-          - consume this flake's nixosModules.parental-dns via nixosConfigurations.pi-dns
-            (which already wires an overlay providing pkgs.parental-dns-glue), or
+      default = pkgs.kidns or (throw ''
+        services.kidns-glue.package was not set, and pkgs.kidns is not available (no
+        overlay providing it). Either:
+          - consume this flake's nixosModules.kidns via nixosConfigurations.kidns (which
+            already wires an overlay providing pkgs.kidns), or
           - set this option explicitly, e.g.
-            services.parental-dns-glue.package = myFlakeInputs.self.packages.${pkgs.system}.glue;
+            services.kidns-glue.package = myFlakeInputs.self.packages.${pkgs.system}.kidns;
       '');
-      defaultText = literalExpression "pkgs.parental-dns-glue";
-      description = "The parental-dns-glue package (built from ../../pkgs/glue.nix) to run.";
+      defaultText = literalExpression "pkgs.kidns";
+      description = "The kidns package (built from ../../pkgs/kidns.nix) to run.";
     };
 
     listenAddress = mkOption {
@@ -44,8 +44,8 @@ in
 
     stateDirectory = mkOption {
       type = types.str;
-      default = "parental-dns-glue";
-      description = "Name under /var/lib used for StateDirectory (holds the SQLite database at $STATE_DIRECTORY/glue.db).";
+      default = "kidns-glue";
+      description = "Name under /var/lib used for StateDirectory (holds the SQLite database at $STATE_DIRECTORY/kidns.db).";
     };
 
     technitiumApiUrl = mkOption {
@@ -67,7 +67,7 @@ in
 
     secretsFile = mkOption {
       type = types.path;
-      default = "/etc/parental-dns-glue/secrets.env";
+      default = "/etc/kidns-glue/secrets.env";
       description = ''
         Path to a root-owned, mode 0400 dotenv-style file (created out-of-band, NEVER
         committed to git) containing:
@@ -99,8 +99,8 @@ in
   };
 
   config = mkIf cfg.enable {
-    systemd.services.parental-dns-glue = {
-      description = "parental-dns glue service (scheduler, alerter, REST API + mobile UI)";
+    systemd.services.kidns-glue = {
+      description = "kidns glue service (scheduler, alerter, REST API + mobile UI)";
       wantedBy = [ "multi-user.target" ];
       wants = [ "technitium-dns-server.service" "network-online.target" ];
       after = [ "technitium-dns-server.service" "network-online.target" ];
@@ -116,7 +116,11 @@ in
       } // cfg.extraEnvironment;
 
       serviceConfig = {
-        ExecStart = "${cfg.package}/bin/glue serve --db $STATE_DIRECTORY/glue.db --credentials-file $CREDENTIALS_DIRECTORY/secrets";
+        # systemd only expands a bare $VAR when it's the whole argument; concatenated with
+        # literal text like this it needs explicit ${VAR} braces (escaped here so Nix
+        # passes the literal "${...}" through to systemd instead of trying to interpolate
+        # it itself) - a real bug caught by the nixosTest VM run.
+        ExecStart = "${cfg.package}/bin/kidns serve --db \${STATE_DIRECTORY}/kidns.db --credentials-file \${CREDENTIALS_DIRECTORY}/secrets";
         DynamicUser = true;
         StateDirectory = cfg.stateDirectory;
         LoadCredential = [ "secrets:${cfg.secretsFile}" ];

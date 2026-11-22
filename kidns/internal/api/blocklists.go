@@ -3,7 +3,7 @@ package api
 import (
 	"net/http"
 
-	"github.com/jef/parental-dns-glue/internal/store"
+	"github.com/jef/kidns/internal/store"
 )
 
 type blocklistCatalogRequest struct {

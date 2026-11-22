@@ -1,18 +1,18 @@
 { config, lib, pkgs, ... }:
 with lib;
 let
-  cfg = config.services.parental-dns;
+  cfg = config.services.kidns;
 in
 {
   imports = [ ./technitium.nix ./glue.nix ];
 
-  options.services.parental-dns = {
-    enable = mkEnableOption "the parental-dns stack (Technitium DNS Server + glue service), composed";
+  options.services.kidns = {
+    enable = mkEnableOption "the kidns stack (Technitium DNS Server + glue service), composed";
   };
 
   config = mkIf cfg.enable {
-    services.parental-dns-technitium.enable = true;
-    services.parental-dns-glue.enable = true;
-    services.parental-dns-glue.technitiumApiUrl = mkDefault "http://127.0.0.1:5380";
+    services.kidns-technitium.enable = true;
+    services.kidns-glue.enable = true;
+    services.kidns-glue.technitiumApiUrl = mkDefault "http://127.0.0.1:5380";
   };
 }

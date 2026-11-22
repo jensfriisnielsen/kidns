@@ -4,7 +4,7 @@ import (
 	"errors"
 	"net/http"
 
-	"github.com/jef/parental-dns-glue/internal/store"
+	"github.com/jef/kidns/internal/store"
 )
 
 type deviceRequest struct {

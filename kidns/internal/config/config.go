@@ -32,11 +32,11 @@ type Config struct {
 // Load parses flags (falling back to environment variables for anything not passed on
 // the command line) and then overlays secrets read from CredentialsFile, if set.
 func Load(args []string) (*Config, error) {
-	fs := flag.NewFlagSet("glue", flag.ContinueOnError)
+	fs := flag.NewFlagSet("kidns", flag.ContinueOnError)
 
 	listenAddress := fs.String("listen-address", envOr("GLUE_LISTEN_ADDRESS", "0.0.0.0"), "address to listen on")
 	port := fs.Int("port", envOrInt("GLUE_PORT", 8080), "port to listen on")
-	dbPath := fs.String("db", envOr("GLUE_DB_PATH", "glue.db"), "path to the SQLite database file")
+	dbPath := fs.String("db", envOr("GLUE_DB_PATH", "kidns.db"), "path to the SQLite database file")
 	technitiumURL := fs.String("technitium-url", envOr("GLUE_TECHNITIUM_API_URL", "http://127.0.0.1:5380"), "base URL of the Technitium DNS Server REST API")
 	ntfyURL := fs.String("ntfy-url", envOr("GLUE_NTFY_URL", ""), "base URL of the ntfy instance to push alerts to")
 	ntfyTopic := fs.String("ntfy-topic", envOr("GLUE_NTFY_TOPIC", ""), "ntfy topic to publish alerts to")
