@@ -13,12 +13,12 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/jef/kidns/internal/alerter"
-	"github.com/jef/kidns/internal/api"
-	"github.com/jef/kidns/internal/config"
-	"github.com/jef/kidns/internal/scheduler"
-	"github.com/jef/kidns/internal/store"
-	"github.com/jef/kidns/internal/technitium"
+	"github.com/jensfriisnielsen/kidns/internal/alerter"
+	"github.com/jensfriisnielsen/kidns/internal/api"
+	"github.com/jensfriisnielsen/kidns/internal/config"
+	"github.com/jensfriisnielsen/kidns/internal/scheduler"
+	"github.com/jensfriisnielsen/kidns/internal/store"
+	"github.com/jensfriisnielsen/kidns/internal/technitium"
 )
 
 var version = "dev" // overridden via -ldflags at build time, see pkgs/glue.nix

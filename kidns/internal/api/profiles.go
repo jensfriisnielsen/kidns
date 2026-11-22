@@ -5,7 +5,7 @@ import (
 	"net/http"
 	"time"
 
-	"github.com/jef/kidns/internal/store"
+	"github.com/jensfriisnielsen/kidns/internal/store"
 )
 
 type profileRequest struct {

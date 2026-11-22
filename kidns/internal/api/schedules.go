@@ -4,7 +4,7 @@ import (
 	"net/http"
 	"regexp"
 
-	"github.com/jef/kidns/internal/store"
+	"github.com/jensfriisnielsen/kidns/internal/store"
 )
 
 var hhmmPattern = regexp.MustCompile(`^([01]\d|2[0-3]):[0-5]\d$`)

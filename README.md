@@ -51,7 +51,7 @@ nixos/
   hosts/kidns/                 # the actual host config (fill in the placeholders)
   tests/integration.nix        # NixOS VM test (nix flake check)
 pkgs/kidns.nix                 # buildGoModule derivation for the kidns binary
-kidns/                         # the Go glue service (module github.com/jef/kidns)
+kidns/                         # the Go glue service (module github.com/jensfriisnielsen/kidns)
   cmd/kidns/main.go
   internal/{config,store,technitium,scheduler,alerter,api}/
 ```

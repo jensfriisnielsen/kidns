@@ -4,7 +4,7 @@ import (
 	"errors"
 	"net/http"
 
-	"github.com/jef/kidns/internal/store"
+	"github.com/jensfriisnielsen/kidns/internal/store"
 )
 
 type deviceRequest struct {

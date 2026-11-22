@@ -8,10 +8,10 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/jef/kidns/internal/config"
-	"github.com/jef/kidns/internal/scheduler"
-	"github.com/jef/kidns/internal/store"
-	"github.com/jef/kidns/internal/technitium"
+	"github.com/jensfriisnielsen/kidns/internal/config"
+	"github.com/jensfriisnielsen/kidns/internal/scheduler"
+	"github.com/jensfriisnielsen/kidns/internal/store"
+	"github.com/jensfriisnielsen/kidns/internal/technitium"
 )
 
 type Server struct {

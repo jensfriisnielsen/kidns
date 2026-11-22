@@ -1,4 +1,4 @@
-module github.com/jef/kidns
+module github.com/jensfriisnielsen/kidns
 
 go 1.23
 
