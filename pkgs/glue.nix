@@ -6,12 +6,7 @@ buildGoModule rec {
 
   src = lib.cleanSource ../glue;
 
-  # NOTE(verify): this is a placeholder. On a real machine with network access, run
-  # `go mod tidy` inside glue/ to generate go.sum, then `nix build .#glue` once - the
-  # build will fail with the correct vendorHash in its error message; paste that in here.
-  # (Using lib.fakeHash deliberately so the first build attempt fails loudly with the
-  # right value, rather than silently succeeding against a wrong hash.)
-  vendorHash = lib.fakeHash;
+  vendorHash = "sha256-FxgeYuorQgdiU2go/9y3rTAFkdf5I16rSRXLX/9XWQQ=";
 
   # Keeps the result a static binary with no libc/cgo dependency, which also makes
   # cross-compiling to aarch64-linux from an x86_64 dev machine straightforward.
