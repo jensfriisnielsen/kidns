@@ -13,6 +13,13 @@
   outputs = { self, nixpkgs, flake-utils }:
     let
       supportedSystems = [ "x86_64-linux" "aarch64-linux" ];
+      # Provides pkgs.parental-dns-glue (consumed by nixos/modules/glue.nix's default
+      # `package` option) from this flake's own build of the glue binary for that system.
+      glueOverlayModule = system: {
+        nixpkgs.overlays = [
+          (final: prev: { parental-dns-glue = self.packages.${system}.glue; })
+        ];
+      };
     in
     flake-utils.lib.eachSystem supportedSystems (system:
       let
@@ -29,7 +36,10 @@
         checks.integration = import ./nixos/tests/integration.nix {
           inherit pkgs;
           inherit (pkgs) lib;
-          nixosModules = [ self.nixosModules.parental-dns ];
+          nixosModules = [
+            self.nixosModules.parental-dns
+            (glueOverlayModule system)
+          ];
         };
       }
     ) // {
@@ -41,11 +51,7 @@
         system = "aarch64-linux";
         modules = [
           self.nixosModules.parental-dns
-          ({ pkgs, ... }: {
-            nixpkgs.overlays = [
-              (final: prev: { parental-dns-glue = self.packages.aarch64-linux.glue; })
-            ];
-          })
+          (glueOverlayModule "aarch64-linux")
           ./nixos/hosts/pi-dns/default.nix
         ];
       };

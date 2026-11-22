@@ -5,10 +5,15 @@ as the resolver, plus a small Go "glue" service that adds what Technitium doesn'
 natively - a device/profile model, weekly schedules, temporary overrides, a kill switch,
 and real-time alerting via [ntfy](https://ntfy.sh/) - all deployed as a NixOS flake.
 
-**Status: freshly generated, not yet build-verified.** This was written in an environment
-without `nix` or `go` available, so neither `nix flake check` nor `go build` has been run
-against it. Treat it as a strong first draft. See "First things to do on a real machine"
-below - do that before anything else.
+**Status: build-verified, not yet hardware-verified.** `go build ./... ` / `go vet ./...`
+pass, the binary was smoke-tested end-to-end (login, profile/device CRUD, kill switch,
+graceful handling of an unreachable Technitium), `nix flake show`/`nix build .#glue`
+succeed with a real `vendorHash`, and the full `pi-dns` NixOS system config evaluates
+cleanly given a real `fileSystems`/bootloader config. What's *not* verified: the actual
+`nixosTest` VM run (`nix flake check`, which boots Technitium + glue together in a VM -
+left running in the background, may still be in progress), and anything that needs real
+hardware (the Pi itself, OpenWrt, a live Technitium instance's exact API response shapes).
+See "First things to do on a real machine" below for what's left.
 
 ## How it works
 
@@ -56,23 +61,27 @@ glue/                              # the Go glue service
 Since this was built without a working toolchain, do these in order on a machine with
 `nix` and `go`:
 
-1. `cd glue && go mod tidy` - resolves dependencies and generates `go.sum`. Fix any
-   compile errors that surface (there's a reasonable chance of small mistakes; nothing
-   here was compile-checked).
-2. `go build ./...` inside `glue/` - should succeed once (1) is clean.
-3. `nix build .#glue` at the repo root - will fail with the *real* `vendorHash`; copy it
-   into `pkgs/glue.nix` (currently `lib.fakeHash`), then build again.
+Steps 1-3 and 6 below are already done and committed (verified via an actual `nix`/`go`
+toolchain). What's left:
+
+1. ~~`cd glue && go mod tidy`~~ - done; `go.sum` is committed.
+2. ~~`go build ./...` / `go vet ./...` inside `glue/`~~ - both pass.
+3. ~~`nix build .#glue`~~ - builds a static binary; `vendorHash` in `pkgs/glue.nix` is the
+   real one.
 4. `nix flake check` - runs the VM integration test in `nixos/tests/integration.nix`.
    Several steps in that test are marked `TODO(verify)` because they depend on
    Technitium's exact first-run bootstrap and API response shapes, which weren't
-   confirmed against a live instance - fix those up as they surface.
+   confirmed against a live instance - check its actual result and fix those up as they
+   surface. (An earlier bug where the test didn't pick up `pkgs.parental-dns-glue` - the
+   overlay providing it was only wired into `nixosConfigurations.pi-dns`, not
+   `checks.integration` - has been fixed in `flake.nix`.)
 5. On the actual Raspberry Pi: install NixOS, then run `nixos-generate-config` and
    replace the placeholder `nixos/hosts/pi-dns/hardware-configuration.nix` with the real
    output. Fill in `nixos/hosts/pi-dns/default.nix`'s `ntfyUrl`/`ntfyTopic` and anything
    else marked `NOTE(verify)` (hostname, networking, stateVersion, etc. - whatever your
    base NixOS-on-ARM image needs that wasn't part of this project's settled scope).
-6. `nix flake lock` (or `nix flake update`) to generate a real `flake.lock` - none is
-   committed here.
+6. ~~`nix flake lock`~~ - done; `flake.lock` is committed (pinned to a `nixos-unstable`
+   rev as of 2026-11-21 - re-run `nix flake update` whenever you want newer packages).
 
 ## Secrets
 
@@ -127,10 +136,22 @@ nixos-rebuild switch --flake .#pi-dns --target-host <tailscale-ip-or-hostname> -
 
 ## Known gaps / punch list
 
-- `pkgs/glue.nix`'s `vendorHash` is a placeholder (`lib.fakeHash`) - see step 3 above.
-- `flake.lock` is not committed - generate it on a real machine (step 6 above).
+Verified so far (on a machine with `nix`/`go` available): `go build ./...` and
+`go vet ./...` pass; the binary was smoke-tested live (login, profile/device CRUD, kill
+switch, graceful errors when Technitium is unreachable); `nix build .#glue` succeeds with
+a real `vendorHash`; `flake.lock` is committed; the full `pi-dns` NixOS config evaluates
+cleanly given a real `fileSystems`/bootloader config.
+
+Still open:
+
 - `nixos/hosts/pi-dns/hardware-configuration.nix` is a non-functional placeholder -
-  replace it entirely (step 5 above).
+  replace it entirely (step 5 above). Until you do, `nix flake check` will correctly fail
+  on `nixosConfigurations.pi-dns` with "fileSystems does not specify your root file
+  system" / no bootloader configured - that's expected, not a bug in this repo.
+- The `nixos/tests/integration.nix` VM test (run via `nix build .#checks.<system>.integration`
+  or `nix flake check`) was still running in CI/background as of this writing - check its
+  actual pass/fail result and fix whatever the `TODO(verify)` subtests turn up (Technitium's
+  real first-run bootstrap behavior, exact Advanced Blocking / query-log JSON shapes).
 - Technitium's Advanced Blocking app's exact JSON config shape
   (`internal/technitium/advancedblocking.go`) and the query-log API's exact shape
   (`internal/technitium/logs.go`) were reconstructed from documentation review, not a
