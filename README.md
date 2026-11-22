@@ -119,10 +119,15 @@ nixos-rebuild switch --flake .#kidns --target-host <tailscale-ip-or-hostname> --
   Install): **confirmed empirically this is NOT bundled by default** - a fresh Technitium
   instance's `/api/apps/list` is empty, and the whole per-device/per-profile policy model
   in this project depends on this app (it's what maps client IP -> named group with its
-  own blocklists/schedule). Also enable a query-log storage app (e.g. "Query Logs
-  (Sqlite)") from the same store - the alerter needs it. Both require the Pi to have
-  normal outbound internet access, since Technitium resolves app-store hostnames itself
-  rather than via the host's resolver.
+  own blocklists/schedule). Also install the **"Query Logs (Sqlite)"** app from the same
+  store - the alerter needs it, and the glue service's default
+  `technitiumLogAppName`/`technitiumLogAppClassPath` options assume you installed exactly
+  this one (CONFIRMED via APIDOCS.md: `/api/logs/query` requires both as mandatory
+  parameters identifying which installed app's log data to read - set those two options
+  explicitly if you install a different query-log app, e.g. the MySQL/PostgreSQL/SQL
+  Server variants). Both app installs require the Pi to have normal outbound internet
+  access, since Technitium resolves app-store hostnames itself rather than via the host's
+  resolver.
 - **Blocklist catalog**: seed `POST /api/v1/blocklists` with a few starter entries once
   the glue API is up, e.g.:
   - Ads/trackers: Steven Black's Unified Hosts -
@@ -146,20 +151,22 @@ switch, graceful errors when Technitium is unreachable); `nix build .#kidns` suc
 a real `vendorHash`; `flake.lock` is committed; the full `kidns` NixOS config evaluates
 cleanly given a real `fileSystems`/bootloader config.
 
+**The `nixos/tests/integration.nix` VM test passes** (`nix build .#checks.x86_64-linux.integration`), including live-verified behavior: Technitium's default admin/admin first-run login, the glue service's full profile/device/schedule/kill-switch REST API against a real Technitium instance, and the documented degrade-gracefully 502 behavior when a device-sync can't reach a needed app. The query-log API's exact shape (`internal/technitium/logs.go`: required `name`/`classPath` params, `responseType` for blocking status) is now confirmed against APIDOCS.md and fixed accordingly.
+
 Still open:
 
 - `nixos/hosts/kidns/hardware-configuration.nix` is a non-functional placeholder -
   replace it entirely (step 5 above). Until you do, `nix flake check` will correctly fail
   on `nixosConfigurations.kidns` with "fileSystems does not specify your root file
   system" / no bootloader configured - that's expected, not a bug in this repo.
-- The `nixos/tests/integration.nix` VM test (run via `nix build .#checks.<system>.integration`
-  or `nix flake check`) was still running in CI/background as of this writing - check its
-  actual pass/fail result and fix whatever the `TODO(verify)` subtests turn up (Technitium's
-  real first-run bootstrap behavior, exact Advanced Blocking / query-log JSON shapes).
-- Technitium's Advanced Blocking app's exact JSON config shape
-  (`internal/technitium/advancedblocking.go`) and the query-log API's exact shape
-  (`internal/technitium/logs.go`) were reconstructed from documentation review, not a
-  live instance - verify both against a running Technitium server.
+- The "Advanced Blocking" app's exact config JSON shape (`groupMap` field names, etc. in
+  `internal/technitium/advancedblocking.go`) is still not verified against a live
+  installed instance of that specific app - installing it requires outbound internet
+  access that was blocked in every environment this was developed in (see the "Technitium
+  first-run" note above); the read-modify-write plumbing around it *is* verified (it
+  correctly surfaces "DNS application was not found" until installed, and the service
+  degrades gracefully rather than crashing). Install the app on your real Pi and re-run
+  the VM test, or just exercise `POST /api/v1/devices` by hand, to confirm the final piece.
 - The mobile web UI (phase 2) is not yet implemented - the API is complete and usable via
   curl/any HTTP client in the meantime.
 - Password hashing for the shared login is a plain SHA-256 compare (stdlib-only, no

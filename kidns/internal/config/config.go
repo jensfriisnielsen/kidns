@@ -16,12 +16,14 @@ type Config struct {
 	Port          int
 	DBPath        string
 
-	TechnitiumBaseURL   string
-	TechnitiumAPIToken  string
-	NtfyURL             string
-	NtfyTopic           string
-	NtfyAuthToken       string
-	SharedPasswordHash  string // hex sha256 of the shared household password
+	TechnitiumBaseURL         string
+	TechnitiumAPIToken        string
+	TechnitiumLogAppName      string // the installed query-log app's display name
+	TechnitiumLogAppClassPath string // and its .NET class path - both required by /api/logs/query
+	NtfyURL                   string
+	NtfyTopic                 string
+	NtfyAuthToken             string
+	SharedPasswordHash        string // hex sha256 of the shared household password
 
 	ScheduleTickInterval time.Duration
 	LogPollInterval      time.Duration
@@ -38,6 +40,8 @@ func Load(args []string) (*Config, error) {
 	port := fs.Int("port", envOrInt("GLUE_PORT", 8080), "port to listen on")
 	dbPath := fs.String("db", envOr("GLUE_DB_PATH", "kidns.db"), "path to the SQLite database file")
 	technitiumURL := fs.String("technitium-url", envOr("GLUE_TECHNITIUM_API_URL", "http://127.0.0.1:5380"), "base URL of the Technitium DNS Server REST API")
+	logAppName := fs.String("technitium-log-app-name", envOr("GLUE_TECHNITIUM_LOG_APP_NAME", "Query Logs (Sqlite)"), "display name of the installed Technitium query-log app, as required by /api/logs/query")
+	logAppClassPath := fs.String("technitium-log-app-classpath", envOr("GLUE_TECHNITIUM_LOG_APP_CLASSPATH", "QueryLogsSqlite.App"), "class path of the installed Technitium query-log app, as required by /api/logs/query")
 	ntfyURL := fs.String("ntfy-url", envOr("GLUE_NTFY_URL", ""), "base URL of the ntfy instance to push alerts to")
 	ntfyTopic := fs.String("ntfy-topic", envOr("GLUE_NTFY_TOPIC", ""), "ntfy topic to publish alerts to")
 	scheduleTick := fs.String("schedule-tick-interval", envOr("GLUE_SCHEDULE_TICK_INTERVAL", "30s"), "how often the scheduler re-evaluates state (Go duration)")
@@ -58,15 +62,17 @@ func Load(args []string) (*Config, error) {
 	}
 
 	cfg := &Config{
-		ListenAddress:        *listenAddress,
-		Port:                 *port,
-		DBPath:               *dbPath,
-		TechnitiumBaseURL:    *technitiumURL,
-		NtfyURL:              *ntfyURL,
-		NtfyTopic:            *ntfyTopic,
-		ScheduleTickInterval: scheduleTickDur,
-		LogPollInterval:      logPollDur,
-		CredentialsFile:      *credentialsFile,
+		ListenAddress:             *listenAddress,
+		Port:                      *port,
+		DBPath:                    *dbPath,
+		TechnitiumBaseURL:         *technitiumURL,
+		TechnitiumLogAppName:      *logAppName,
+		TechnitiumLogAppClassPath: *logAppClassPath,
+		NtfyURL:                   *ntfyURL,
+		NtfyTopic:                 *ntfyTopic,
+		ScheduleTickInterval:      scheduleTickDur,
+		LogPollInterval:           logPollDur,
+		CredentialsFile:           *credentialsFile,
 	}
 
 	// Secrets can also come from the environment directly (handy for local dev); the

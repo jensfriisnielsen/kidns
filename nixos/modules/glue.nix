@@ -54,6 +54,22 @@ in
       description = "Base URL of the local Technitium DNS Server REST API.";
     };
 
+    technitiumLogAppName = mkOption {
+      type = types.str;
+      default = "Query Logs (Sqlite)";
+      description = ''
+        Display name of the Technitium query-log app you installed (see README's
+        "Technitium first-run" section) - CONFIRMED required by `/api/logs/query`, not
+        optional. Must match exactly what Technitium shows for the installed app.
+      '';
+    };
+
+    technitiumLogAppClassPath = mkOption {
+      type = types.str;
+      default = "QueryLogsSqlite.App";
+      description = "Class path of the installed query-log app, also required by `/api/logs/query`. The default matches the \"Query Logs (Sqlite)\" app's `QueryLogsSqlite.App` class.";
+    };
+
     ntfyUrl = mkOption {
       type = types.str;
       description = "Base URL of your existing ntfy instance to push alerts to.";
@@ -109,6 +125,8 @@ in
         GLUE_LISTEN_ADDRESS = cfg.listenAddress;
         GLUE_PORT = toString cfg.port;
         GLUE_TECHNITIUM_API_URL = cfg.technitiumApiUrl;
+        GLUE_TECHNITIUM_LOG_APP_NAME = cfg.technitiumLogAppName;
+        GLUE_TECHNITIUM_LOG_APP_CLASSPATH = cfg.technitiumLogAppClassPath;
         GLUE_NTFY_URL = cfg.ntfyUrl;
         GLUE_NTFY_TOPIC = cfg.ntfyTopic;
         GLUE_SCHEDULE_TICK_INTERVAL = cfg.scheduleTickInterval;

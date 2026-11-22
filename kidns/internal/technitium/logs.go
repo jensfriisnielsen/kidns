@@ -10,10 +10,12 @@ import (
 
 // LogEntry is one DNS query log entry, normalized from Technitium's query-log response.
 //
-// TODO(verify): exact /api/logs/query parameter names (clientIpAddress/qname/rcode/start/
-// end) and response field names/pagination were reconstructed from documentation review,
-// not a live instance. Requires a query-log storage app (e.g. QueryLogsSqliteApp) enabled
-// in Technitium for this endpoint to return anything.
+// CONFIRMED against APIDOCS.md's "Query Logs API" section: `/api/logs/query` requires
+// `name` (the installed query-log app's display name, e.g. "Query Logs (Sqlite)") and
+// `classPath` (its .NET class path, e.g. "QueryLogsSqlite.App" - confirmed from that
+// app's source, `namespace QueryLogsSqlite { class App }`) as mandatory parameters, not
+// optional. There is no `blocked` boolean field; blocking is signaled by `responseType`
+// being "Blocked", "UpstreamBlocked", or "CacheBlocked".
 type LogEntry struct {
 	Timestamp time.Time `json:"timestamp"`
 	ClientIP  string    `json:"client_ip"`
@@ -23,14 +25,11 @@ type LogEntry struct {
 }
 
 type rawLogEntry struct {
-	Timestamp string `json:"timestamp"`
-	ClientIP  string `json:"clientIpAddress"`
-	QName     string `json:"qname"`
-	QType     string `json:"qtype"`
-	RCODE     string `json:"rcode"`
-	Blocked   bool   `json:"blocked"` // TODO(verify): confirm field name/presence; some
-	// Technitium versions may only expose rcode == "Refused"/"NXDOMAIN" style blocking
-	// signals rather than an explicit boolean - adjust isBlocked() below if so.
+	Timestamp    string `json:"timestamp"`
+	ClientIP     string `json:"clientIpAddress"`
+	QName        string `json:"qname"`
+	QType        string `json:"qtype"`
+	ResponseType string `json:"responseType"`
 }
 
 type rawLogResponse struct {
@@ -42,8 +41,12 @@ type rawLogResponse struct {
 // QueryLogs returns log entries with a timestamp in [start, end], newest last.
 func (c *Client) QueryLogs(ctx context.Context, start, end time.Time) ([]LogEntry, error) {
 	q := url.Values{
-		"start": {start.UTC().Format(time.RFC3339)},
-		"end":   {end.UTC().Format(time.RFC3339)},
+		"name":            {c.logAppName},
+		"classPath":       {c.logAppClassPath},
+		"start":           {start.UTC().Format(time.RFC3339)},
+		"end":             {end.UTC().Format(time.RFC3339)},
+		"entriesPerPage":  {"1000"},
+		"descendingOrder": {"false"},
 	}
 
 	var resp rawLogResponse
@@ -63,15 +66,15 @@ func (c *Client) QueryLogs(ctx context.Context, start, end time.Time) ([]LogEntr
 			ClientIP:  e.ClientIP,
 			QName:     e.QName,
 			QType:     e.QType,
-			Blocked:   e.Blocked || isBlockedRcode(e.RCODE),
+			Blocked:   isBlockedResponseType(e.ResponseType),
 		})
 	}
 	return out, nil
 }
 
-func isBlockedRcode(rcode string) bool {
-	switch strings.ToUpper(rcode) {
-	case "NXDOMAIN", "REFUSED":
+func isBlockedResponseType(responseType string) bool {
+	switch strings.ToLower(responseType) {
+	case "blocked", "upstreamblocked", "cacheblocked":
 		return true
 	default:
 		return false

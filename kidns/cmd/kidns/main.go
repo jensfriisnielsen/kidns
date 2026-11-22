@@ -61,7 +61,7 @@ func runServe(args []string) error {
 	}
 	defer st.Close()
 
-	tc := technitium.NewClient(cfg.TechnitiumBaseURL, cfg.TechnitiumAPIToken)
+	tc := technitium.NewClient(cfg.TechnitiumBaseURL, cfg.TechnitiumAPIToken, cfg.TechnitiumLogAppName, cfg.TechnitiumLogAppClassPath)
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()

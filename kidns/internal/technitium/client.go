@@ -26,16 +26,24 @@ type Client struct {
 	token      string
 	httpClient *http.Client
 
+	// Identifies which installed query-log storage app's data /api/logs/query should
+	// read - CONFIRMED required params (not optional) per Technitium's APIDOCS.md. These
+	// default to the "Query Logs (Sqlite)" app this project's README has you install.
+	logAppName      string
+	logAppClassPath string
+
 	// Guards read-modify-write sequences against the Advanced Blocking app's config and
 	// against groupMap, so a scheduler tick and an API-triggered change never race.
 	mu sync.Mutex
 }
 
-func NewClient(baseURL, token string) *Client {
+func NewClient(baseURL, token, logAppName, logAppClassPath string) *Client {
 	return &Client{
-		baseURL:    strings.TrimRight(baseURL, "/"),
-		token:      token,
-		httpClient: &http.Client{Timeout: 15 * time.Second},
+		baseURL:         strings.TrimRight(baseURL, "/"),
+		token:           token,
+		logAppName:      logAppName,
+		logAppClassPath: logAppClassPath,
+		httpClient:      &http.Client{Timeout: 15 * time.Second},
 	}
 }
 
