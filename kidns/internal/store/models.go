@@ -274,10 +274,15 @@ type BlocklistEntry struct {
 	Category string `json:"category"`
 	URL      string `json:"url"`
 	Kind     string `json:"kind"` // "hosts" | "adblock"
+	// Items is the full definition (URLs and/or literal domains) when it is more
+	// than just URL; URL keeps the primary URL for backward compatibility.
+	Items []string `json:"items,omitempty"`
 }
 
+const blocklistColumns = "id, key, label, category, url, kind, items"
+
 func (s *Store) ListBlocklistCatalog() ([]BlocklistEntry, error) {
-	rows, err := s.db.Query(`SELECT id, key, label, category, url, kind FROM blocklist_catalog ORDER BY category, label`)
+	rows, err := s.db.Query(`SELECT ` + blocklistColumns + ` FROM blocklist_catalog ORDER BY category, label`)
 	if err != nil {
 		return nil, err
 	}
@@ -286,19 +291,24 @@ func (s *Store) ListBlocklistCatalog() ([]BlocklistEntry, error) {
 	var out []BlocklistEntry
 	for rows.Next() {
 		var e BlocklistEntry
-		if err := rows.Scan(&e.ID, &e.Key, &e.Label, &e.Category, &e.URL, &e.Kind); err != nil {
+		var items string
+		if err := rows.Scan(&e.ID, &e.Key, &e.Label, &e.Category, &e.URL, &e.Kind, &items); err != nil {
 			return nil, err
 		}
+		e.Items = decodeItems(items)
 		out = append(out, e)
 	}
 	return out, rows.Err()
 }
 
 func (s *Store) UpsertBlocklistCatalogEntry(e *BlocklistEntry) error {
+	if e.Kind == "" {
+		e.Kind = "hosts"
+	}
 	res, err := s.db.Exec(
-		`INSERT INTO blocklist_catalog (key, label, category, url, kind) VALUES (?, ?, ?, ?, ?)
-		 ON CONFLICT(key) DO UPDATE SET label = excluded.label, category = excluded.category, url = excluded.url, kind = excluded.kind`,
-		e.Key, e.Label, e.Category, e.URL, e.Kind,
+		`INSERT INTO blocklist_catalog (key, label, category, url, kind, items) VALUES (?, ?, ?, ?, ?, ?)
+		 ON CONFLICT(key) DO UPDATE SET label = excluded.label, category = excluded.category, url = excluded.url, kind = excluded.kind, items = excluded.items`,
+		e.Key, e.Label, e.Category, e.URL, e.Kind, encodeItems(e.Items),
 	)
 	if err != nil {
 		return err
@@ -311,7 +321,7 @@ func (s *Store) UpsertBlocklistCatalogEntry(e *BlocklistEntry) error {
 
 func (s *Store) GetProfileBlocklists(profileID int64) ([]BlocklistEntry, error) {
 	rows, err := s.db.Query(
-		`SELECT bc.id, bc.key, bc.label, bc.category, bc.url, bc.kind
+		`SELECT bc.id, bc.key, bc.label, bc.category, bc.url, bc.kind, bc.items
 		 FROM blocklist_catalog bc
 		 JOIN profile_blocklists pb ON pb.blocklist_id = bc.id
 		 WHERE pb.profile_id = ?
@@ -324,9 +334,11 @@ func (s *Store) GetProfileBlocklists(profileID int64) ([]BlocklistEntry, error) 
 	var out []BlocklistEntry
 	for rows.Next() {
 		var e BlocklistEntry
-		if err := rows.Scan(&e.ID, &e.Key, &e.Label, &e.Category, &e.URL, &e.Kind); err != nil {
+		var items string
+		if err := rows.Scan(&e.ID, &e.Key, &e.Label, &e.Category, &e.URL, &e.Kind, &items); err != nil {
 			return nil, err
 		}
+		e.Items = decodeItems(items)
 		out = append(out, e)
 	}
 	return out, rows.Err()

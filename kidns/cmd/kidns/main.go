@@ -1,14 +1,27 @@
 // Command kidns runs the kidns glue service: a scheduler, a log-poll alerter, and a REST
 // API + (eventually) mobile UI, all driving a local Technitium DNS Server.
+//
+// Subcommands:
+//
+//	kidns serve    - run the service (default)
+//	kidns export   - render the policy state to the git-synced YAML document
+//	kidns import   - rebuild the store from such a document (disaster recovery)
+//	kidns sync     - one-shot: render + commit + push the state to a git tree
+//	kidns version  - print the build version
 package main
 
 import (
 	"context"
+	"errors"
+	"flag"
 	"fmt"
+	"io"
+	"log"
 	"net"
 	"net/http"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"strconv"
 	"syscall"
 	"time"
@@ -17,6 +30,7 @@ import (
 	"github.com/jensfriisnielsen/kidns/internal/api"
 	"github.com/jensfriisnielsen/kidns/internal/config"
 	"github.com/jensfriisnielsen/kidns/internal/scheduler"
+	"github.com/jensfriisnielsen/kidns/internal/state"
 	"github.com/jensfriisnielsen/kidns/internal/store"
 	"github.com/jensfriisnielsen/kidns/internal/technitium"
 )
@@ -37,10 +51,16 @@ func main() {
 	switch cmd {
 	case "serve":
 		err = runServe(args)
+	case "export":
+		err = runExport(args)
+	case "import":
+		err = runImport(args)
+	case "sync":
+		err = runSync(args)
 	case "version":
 		fmt.Println(version)
 	default:
-		fmt.Fprintf(os.Stderr, "unknown command %q (expected \"serve\" or \"version\")\n", cmd)
+		fmt.Fprintf(os.Stderr, "unknown command %q (expected serve, export, import, sync or version)\n", cmd)
 		os.Exit(2)
 	}
 	if err != nil {
@@ -79,6 +99,21 @@ func runServe(args []string) error {
 	al := alerter.New(st, tc, cfg.NtfyURL, cfg.NtfyTopic, cfg.NtfyAuthToken, cfg.LogPollInterval)
 	go al.Run(ctx)
 
+	if cfg.GitStateDir != "" {
+		com := &state.Committer{
+			Dir:         cfg.GitStateDir,
+			File:        cfg.GitStateFile,
+			Branch:      cfg.GitStateBranch,
+			Remote:      cfg.GitStateRemote,
+			AuthorName:  cfg.GitStateAuthorName,
+			AuthorEmail: cfg.GitStateAuthorEmail,
+		}
+		syncer := state.NewSyncer(st, com, cfg.GitSyncInterval)
+		go syncer.Run(ctx)
+		log.Printf("kidns: git state sync enabled (%s -> %s:%s every %s)",
+			filepath.Join(cfg.GitStateDir, cfg.GitStateFile), cfg.GitStateRemote, cfg.GitStateBranch, cfg.GitSyncInterval)
+	}
+
 	srv := api.NewServer(st, tc, sched, cfg)
 
 	addr := net.JoinHostPort(cfg.ListenAddress, strconv.Itoa(cfg.Port))
@@ -103,4 +138,146 @@ func runServe(args []string) error {
 		}
 		return nil
 	}
+}
+
+// runExport renders the current policy state to the git-synced document.
+func runExport(args []string) error {
+	fs := flag.NewFlagSet("export", flag.ContinueOnError)
+	dbPath := fs.String("db", envOr("GLUE_DB_PATH", "kidns.db"), "path to the SQLite database file")
+	out := fs.String("out", "-", `output file, or "-" for stdout`)
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+
+	st, err := store.Open(*dbPath)
+	if err != nil {
+		return fmt.Errorf("opening store: %w", err)
+	}
+	defer st.Close()
+
+	doc, err := state.Snapshot(st)
+	if err != nil {
+		return err
+	}
+	content, err := state.Render(doc)
+	if err != nil {
+		return err
+	}
+
+	if *out == "-" {
+		_, err = os.Stdout.Write(content)
+		return err
+	}
+	return os.WriteFile(*out, content, 0o644)
+}
+
+// runImport rebuilds the store from a state document (disaster recovery).
+func runImport(args []string) error {
+	fs := flag.NewFlagSet("import", flag.ContinueOnError)
+	dbPath := fs.String("db", envOr("GLUE_DB_PATH", "kidns.db"), "path to the SQLite database file")
+	in := fs.String("in", "-", `input file, or "-" for stdin`)
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+
+	var data []byte
+	var err error
+	if *in == "-" {
+		data, err = io.ReadAll(os.Stdin)
+	} else {
+		data, err = os.ReadFile(*in)
+	}
+	if err != nil {
+		return fmt.Errorf("reading state document: %w", err)
+	}
+
+	doc, err := state.Parse(data)
+	if err != nil {
+		return err
+	}
+
+	st, err := store.Open(*dbPath)
+	if err != nil {
+		return fmt.Errorf("opening store: %w", err)
+	}
+	defer st.Close()
+
+	if err := state.Apply(st, doc); err != nil {
+		return err
+	}
+	fmt.Fprintf(os.Stderr, "imported %d profile(s), %d device(s), %d blocklist(s), %d allowlist(s)\n",
+		len(doc.Profiles), len(doc.Devices), len(doc.Blocklists), len(doc.Allowlists))
+	return nil
+}
+
+// runSync performs a single render-and-push of the state into a git tree.
+func runSync(args []string) error {
+	fs := flag.NewFlagSet("sync", flag.ContinueOnError)
+	dbPath := fs.String("db", envOr("GLUE_DB_PATH", "kidns.db"), "path to the SQLite database file")
+	dir := fs.String("git-dir", envOr("GLUE_GIT_STATE_DIR", ""), "git working tree to mirror the policy state into (required)")
+	file := fs.String("git-file", envOr("GLUE_GIT_STATE_FILE", "state.yaml"), "state file path, relative to --git-dir")
+	branch := fs.String("git-branch", envOr("GLUE_GIT_STATE_BRANCH", "main"), "branch to push to")
+	remote := fs.String("git-remote", envOr("GLUE_GIT_STATE_REMOTE", "origin"), "git remote to push to")
+	authorName := fs.String("git-author-name", envOr("GLUE_GIT_STATE_AUTHOR_NAME", "kidns"), "commit author name")
+	authorEmail := fs.String("git-author-email", envOr("GLUE_GIT_STATE_AUTHOR_EMAIL", "kidns@localhost"), "commit author email")
+	noCommit := fs.Bool("no-commit", false, "write the state file without committing or pushing")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if *dir == "" {
+		return errors.New("--git-dir (or GLUE_GIT_STATE_DIR) is required")
+	}
+
+	st, err := store.Open(*dbPath)
+	if err != nil {
+		return fmt.Errorf("opening store: %w", err)
+	}
+	defer st.Close()
+
+	if *noCommit {
+		doc, err := state.Snapshot(st)
+		if err != nil {
+			return err
+		}
+		content, err := state.Render(doc)
+		if err != nil {
+			return err
+		}
+		abs := filepath.Join(*dir, *file)
+		if err := os.MkdirAll(filepath.Dir(abs), 0o755); err != nil {
+			return err
+		}
+		if err := os.WriteFile(abs, content, 0o644); err != nil {
+			return err
+		}
+		fmt.Println("wrote", abs, "(no commit)")
+		return nil
+	}
+
+	com := &state.Committer{
+		Dir:         *dir,
+		File:        *file,
+		Branch:      *branch,
+		Remote:      *remote,
+		AuthorName:  *authorName,
+		AuthorEmail: *authorEmail,
+	}
+	syncer := state.NewSyncer(st, com, 0)
+	committed, err := syncer.SyncOnce(context.Background())
+	if err != nil {
+		return err
+	}
+	if committed {
+		fmt.Println("committed and pushed state")
+	} else {
+		fmt.Println("state unchanged; nothing to commit")
+	}
+	return nil
+}
+
+func envOr(key, def string) string {
+	if v, ok := os.LookupEnv(key); ok {
+		return v
+	}
+	return def
 }

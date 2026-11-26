@@ -107,6 +107,35 @@ in
       description = "Go duration string: how often the alerter polls Technitium's query log for ntfy alerting.";
     };
 
+    gitState = {
+      enable = mkEnableOption "mirroring the policy state to a git repository (see README's \"Git-synced state\")";
+
+      directory = mkOption {
+        type = types.path;
+        default = "/var/lib/kidns-glue/state";
+        description = ''
+          Working tree to mirror the state into. Lives inside StateDirectory by
+          default so systemd makes it writable by the service's DynamicUser. It must
+          already be a git clone with the desired remote configured, and the service
+          needs git credentials for that remote (e.g. a deploy key handed in through
+          `gitState.extraEnvironment = { GIT_SSH_COMMAND = "ssh -i ..."; }`).
+        '';
+      };
+
+      file = mkOption { type = types.str; default = "state.yaml"; description = "State file path, relative to `directory`."; };
+      remote = mkOption { type = types.str; default = "origin"; description = "Git remote to push the state to."; };
+      branch = mkOption { type = types.str; default = "main"; description = "Branch to push the state to."; };
+      authorName = mkOption { type = types.str; default = "kidns"; description = "Commit author name for state commits."; };
+      authorEmail = mkOption { type = types.str; default = "kidns@localhost"; description = "Commit author email for state commits."; };
+      interval = mkOption { type = types.str; default = "10s"; description = "Go duration string: how often the state is checked for changes."; };
+
+      extraEnvironment = mkOption {
+        type = types.attrsOf types.str;
+        default = { };
+        description = "Extra environment for the state sync (e.g. GIT_SSH_COMMAND pointing at a deploy key).";
+      };
+    };
+
     extraEnvironment = mkOption {
       type = types.attrsOf types.str;
       default = { };
@@ -121,6 +150,10 @@ in
       wants = [ "technitium-dns-server.service" "network-online.target" ];
       after = [ "technitium-dns-server.service" "network-online.target" ];
 
+      # The state syncer shells out to git; a systemd unit does not inherit the
+      # login PATH, so name it explicitly.
+      path = [ pkgs.git ];
+
       environment = {
         GLUE_LISTEN_ADDRESS = cfg.listenAddress;
         GLUE_PORT = toString cfg.port;
@@ -131,7 +164,16 @@ in
         GLUE_NTFY_TOPIC = cfg.ntfyTopic;
         GLUE_SCHEDULE_TICK_INTERVAL = cfg.scheduleTickInterval;
         GLUE_LOG_POLL_INTERVAL = cfg.logPollInterval;
-      } // cfg.extraEnvironment;
+      } // cfg.extraEnvironment
+        // optionalAttrs cfg.gitState.enable {
+          GLUE_GIT_STATE_DIR = cfg.gitState.directory;
+          GLUE_GIT_STATE_FILE = cfg.gitState.file;
+          GLUE_GIT_STATE_REMOTE = cfg.gitState.remote;
+          GLUE_GIT_STATE_BRANCH = cfg.gitState.branch;
+          GLUE_GIT_STATE_AUTHOR_NAME = cfg.gitState.authorName;
+          GLUE_GIT_STATE_AUTHOR_EMAIL = cfg.gitState.authorEmail;
+          GLUE_GIT_STATE_INTERVAL = cfg.gitState.interval;
+        } // optionalAttrs cfg.gitState.enable cfg.gitState.extraEnvironment;
 
       serviceConfig = {
         # systemd only expands a bare $VAR when it's the whole argument; concatenated with
@@ -144,6 +186,10 @@ in
         LoadCredential = [ "secrets:${cfg.secretsFile}" ];
         Restart = "always";
         RestartSec = "5s";
+
+        # When the state mirror is on, the working tree lives under StateDirectory
+        # (already writable by the DynamicUser) - allow writes to it explicitly.
+        ReadWritePaths = optional cfg.gitState.enable cfg.gitState.directory;
 
         # Hardening, matching the posture of nixpkgs's own technitium-dns-server module.
         NoNewPrivileges = true;

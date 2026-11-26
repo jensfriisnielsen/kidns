@@ -28,6 +28,17 @@ type Config struct {
 	ScheduleTickInterval time.Duration
 	LogPollInterval      time.Duration
 
+	// Git-mirrored state (optional; disabled when GitStateDir is empty). When
+	// set, the service periodically renders the policy state to GitStateFile
+	// inside this working tree and commits+pushes it on change.
+	GitStateDir        string
+	GitStateFile       string
+	GitStateBranch     string
+	GitStateRemote     string
+	GitStateAuthorName string
+	GitStateAuthorEmail string
+	GitSyncInterval    time.Duration
+
 	CredentialsFile string
 }
 
@@ -47,6 +58,13 @@ func Load(args []string) (*Config, error) {
 	scheduleTick := fs.String("schedule-tick-interval", envOr("GLUE_SCHEDULE_TICK_INTERVAL", "30s"), "how often the scheduler re-evaluates state (Go duration)")
 	logPoll := fs.String("log-poll-interval", envOr("GLUE_LOG_POLL_INTERVAL", "15s"), "how often the alerter polls Technitium's query log (Go duration)")
 	credentialsFile := fs.String("credentials-file", envOr("GLUE_CREDENTIALS_FILE", ""), "path to a dotenv-style file containing secrets (TECHNITIUM_API_TOKEN, NTFY_AUTH_TOKEN, GLUE_SHARED_PASSWORD_HASH)")
+	gitStateDir := fs.String("git-state-dir", envOr("GLUE_GIT_STATE_DIR", ""), "git working tree to mirror the policy state into (empty = disabled)")
+	gitStateFile := fs.String("git-state-file", envOr("GLUE_GIT_STATE_FILE", "state.yaml"), "state file path, relative to --git-state-dir")
+	gitStateBranch := fs.String("git-state-branch", envOr("GLUE_GIT_STATE_BRANCH", "main"), "branch to push the state to")
+	gitStateRemote := fs.String("git-state-remote", envOr("GLUE_GIT_STATE_REMOTE", "origin"), "git remote to push the state to")
+	gitAuthorName := fs.String("git-state-author-name", envOr("GLUE_GIT_STATE_AUTHOR_NAME", "kidns"), "commit author name for state commits")
+	gitAuthorEmail := fs.String("git-state-author-email", envOr("GLUE_GIT_STATE_AUTHOR_EMAIL", "kidns@localhost"), "commit author email for state commits")
+	gitSyncInterval := fs.String("git-state-interval", envOr("GLUE_GIT_STATE_INTERVAL", "10s"), "how often the state is checked for changes (Go duration)")
 
 	if err := fs.Parse(args); err != nil {
 		return nil, err
@@ -60,6 +78,10 @@ func Load(args []string) (*Config, error) {
 	if err != nil {
 		return nil, fmt.Errorf("invalid --log-poll-interval %q: %w", *logPoll, err)
 	}
+	gitSyncDur, err := time.ParseDuration(*gitSyncInterval)
+	if err != nil {
+		return nil, fmt.Errorf("invalid --git-state-interval %q: %w", *gitSyncInterval, err)
+	}
 
 	cfg := &Config{
 		ListenAddress:             *listenAddress,
@@ -72,6 +94,13 @@ func Load(args []string) (*Config, error) {
 		NtfyTopic:                 *ntfyTopic,
 		ScheduleTickInterval:      scheduleTickDur,
 		LogPollInterval:           logPollDur,
+		GitStateDir:               *gitStateDir,
+		GitStateFile:              *gitStateFile,
+		GitStateBranch:            *gitStateBranch,
+		GitStateRemote:            *gitStateRemote,
+		GitStateAuthorName:        *gitAuthorName,
+		GitStateAuthorEmail:       *gitAuthorEmail,
+		GitSyncInterval:           gitSyncDur,
 		CredentialsFile:           *credentialsFile,
 	}
 

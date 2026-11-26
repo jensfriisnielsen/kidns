@@ -2,7 +2,10 @@ module github.com/jensfriisnielsen/kidns
 
 go 1.23
 
-require modernc.org/sqlite v1.34.4
+require (
+	gopkg.in/yaml.v3 v3.0.1
+	modernc.org/sqlite v1.34.4
+)
 
 require (
 	github.com/dustin/go-humanize v1.0.1 // indirect

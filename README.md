@@ -40,6 +40,63 @@ the OpenWrt router's DHCP configuration is **never touched automatically** - you
 device IP reservations yourself in OpenWrt's own UI; the glue service only manages the
 Technitium side of the IP-to-profile mapping.
 
+## Git-synced state
+
+The glue service keeps its runtime truth in SQLite, but mirrors the *policy* state
+(profiles, devices, named block/allow lists, schedules, the kill switch) into a single
+YAML document in a git repository, so every change is versioned, reviewable and
+recoverable. Runtime-only data (temporary overrides, alert history, log cursors, tracked
+source IPs) is deliberately excluded - it would only add churn.
+
+The document ("schema version 1") looks like this:
+
+```yaml
+version: 1
+settings:
+  kill_switch: { active: false }
+blocklists:                       # named definitions, referenced by name below
+  ads: https://example.test/hosts
+  social: [ https://example.test/social-hosts, x.com ]   # one URL, or a list
+allowlists:
+  school: [ classroom.google.com ]
+profiles:
+  - name: kids
+    technitium_group: kids
+    blocklists: [ads, social]
+    allowlists: [school]
+    custom_allowed: [minecraft.net]
+    schedules:                    # allow-windows: blocking is OFF inside them
+      - { days: [mon, tue, wed, thu, fri], allow: "06:00-21:00" }
+      - { days: [sat, sun],              allow: "07:00-22:00" }
+devices:
+  - { name: "Lea iPad", mac: "aa:bb:cc:dd:ee:ff", ip: "[IP_ADDRESS]", profile: kids }
+users: []                         # reserved for the OIDC phase
+```
+
+A list definition is either a single URL or a list; entries may each be an upstream list
+URL or a literal domain. Allowlists take precedence over blocklists.
+
+### CLI
+
+```
+kidns export --db <path> [--out <file|->]                 # render the state document
+kidns import --db <path> --in <file|->                    # rebuild a fresh DB from a document
+kidns sync   --db <path> --git-dir <tree> [--no-commit]   # one-shot render + commit + push
+```
+
+### Continuous mirror
+
+Set `services.kidns-glue.gitState.enable = true` (see `nixos/modules/glue.nix`) and the
+service renders the document every `interval` and commits+pushes it only when it changed
+(the working tree must already be a clone with the remote configured, and the service
+needs credentials for it - hand in a deploy key via
+`gitState.extraEnvironment = { GIT_SSH_COMMAND = "ssh -i ..."; }`). kidns itself never
+stores a git secret.
+
+`users` is emitted for shape stability but not yet persisted: importing a document with a
+non-empty `users` section fails loudly (rather than silently dropping it) until the OIDC
+phase adds the users table.
+
 ## Repo layout
 
 ```
@@ -53,7 +110,7 @@ nixos/
 pkgs/kidns.nix                 # buildGoModule derivation for the kidns binary
 kidns/                         # the Go glue service (module github.com/jensfriisnielsen/kidns)
   cmd/kidns/main.go
-  internal/{config,store,technitium,scheduler,alerter,api}/
+  internal/{config,store,technitium,scheduler,alerter,api,state}/
 ```
 
 ## First things to do on a real machine

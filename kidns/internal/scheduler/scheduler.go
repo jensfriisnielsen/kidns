@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"log"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 
@@ -82,16 +83,20 @@ func (s *Scheduler) ApplyNow(ctx context.Context) error {
 			continue
 		}
 
-		blocklistURLs, err := s.blocklistURLsFor(p.ID)
+		blockURLs, blockDomains, err := s.blockPolicyFor(p.ID)
 		if err != nil {
 			log.Printf("scheduler: fetching blocklists for profile %q: %v", p.Name, err)
+		}
+		allowDomains, err := s.allowDomainsFor(p.ID)
+		if err != nil {
+			log.Printf("scheduler: fetching allowlists for profile %q: %v", p.Name, err)
 		}
 
 		state := technitium.GroupState{
 			EnableBlocking: enable,
-			Blocked:        p.CustomBlockedDomains,
-			Allowed:        p.CustomAllowedDomains,
-			BlockListURLs:  blocklistURLs,
+			Blocked:        mergeUnique(p.CustomBlockedDomains, blockDomains),
+			Allowed:        mergeUnique(p.CustomAllowedDomains, allowDomains),
+			BlockListURLs:  blockURLs,
 		}
 
 		key := stateHash(state)
@@ -173,16 +178,82 @@ func (s *Scheduler) inScheduleWindow(profileID int64, now time.Time) (bool, erro
 	return false, nil
 }
 
-func (s *Scheduler) blocklistURLsFor(profileID int64) ([]string, error) {
+// listItems returns a catalog entry's configured definition, falling back to the
+// single legacy url column when no explicit item list is stored.
+func listItems(url string, items []string) []string {
+	if len(items) > 0 {
+		return items
+	}
+	if url != "" {
+		return []string{url}
+	}
+	return nil
+}
+
+func looksLikeURL(s string) bool {
+	return strings.HasPrefix(s, "http://") || strings.HasPrefix(s, "https://")
+}
+
+// blockPolicyFor splits a profile's blocklists into upstream list URLs (which go
+// to Technitium's blockListUrls) and literal domains (folded into `blocked`).
+func (s *Scheduler) blockPolicyFor(profileID int64) (urls, domains []string, err error) {
 	entries, err := s.st.GetProfileBlocklists(profileID)
+	if err != nil {
+		return nil, nil, err
+	}
+	for _, e := range entries {
+		for _, it := range listItems(e.URL, e.Items) {
+			if looksLikeURL(it) {
+				urls = append(urls, it)
+			} else {
+				domains = append(domains, it)
+			}
+		}
+	}
+	return urls, domains, nil
+}
+
+// allowDomainsFor returns the literal domains from a profile's allowlists.
+//
+// NOTE(phase-2): URL-based allowlists are not expanded yet. Technitium's
+// Advanced Blocking app has no allow-list-URL field, so a URL allowlist must be
+// fetched and materialised into literal domains - that expander lands with the
+// enforcement work; until then only a URL-less (domain) allowlist takes effect.
+func (s *Scheduler) allowDomainsFor(profileID int64) ([]string, error) {
+	entries, err := s.st.GetProfileAllowlists(profileID)
 	if err != nil {
 		return nil, err
 	}
-	urls := make([]string, 0, len(entries))
+	var domains []string
 	for _, e := range entries {
-		urls = append(urls, e.URL)
+		for _, it := range listItems(e.URL, e.Items) {
+			if !looksLikeURL(it) {
+				domains = append(domains, it)
+			}
+		}
 	}
-	return urls, nil
+	return domains, nil
+}
+
+// mergeUnique returns the de-duplicated, sorted union of two domain lists (sort
+// keeps the pushed group state - and therefore its change hash - deterministic).
+func mergeUnique(a, b []string) []string {
+	seen := make(map[string]struct{}, len(a)+len(b))
+	out := make([]string, 0, len(a)+len(b))
+	for _, group := range [][]string{a, b} {
+		for _, s := range group {
+			if s == "" {
+				continue
+			}
+			if _, ok := seen[s]; ok {
+				continue
+			}
+			seen[s] = struct{}{}
+			out = append(out, s)
+		}
+	}
+	sort.Strings(out)
+	return out
 }
 
 // stateHash lets ApplyNow skip a no-op push to Technitium when nothing has changed since

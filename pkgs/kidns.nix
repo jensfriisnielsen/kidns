@@ -6,7 +6,7 @@ buildGoModule rec {
 
   src = lib.cleanSource ../kidns;
 
-  vendorHash = "sha256-FxgeYuorQgdiU2go/9y3rTAFkdf5I16rSRXLX/9XWQQ=";
+  vendorHash = "sha256-iBjT9mopO+iD9c82sJK9l4h+5Y/0ptFPfwd6qNkvtss=";
 
   # Keeps the result a static binary with no libc/cgo dependency, which also makes
   # cross-compiling to aarch64-linux from an x86_64 dev machine straightforward.
