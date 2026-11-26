@@ -26,7 +26,8 @@ See "First things to do on a real machine" below for what's left.
     switch a device's active profile with one API call.
   - **Weekly recurring schedules** and **temporary overrides** (pause / allow-until),
     since Technitium has no built-in scheduler - the glue service re-evaluates every
-    ~30s and pushes `enableBlocking` changes to Technitium's Advanced Blocking config.
+    ~1m (and immediately after an edit) and pushes `enableBlocking` changes to
+    Technitium's Advanced Blocking config.
   - A **kill switch** (pause everything).
   - **Real-time alerts to ntfy** when a restricted device queries a blocked domain,
     deduplicated so you don't get the same alert twice (Technitium has no webhooks, so
@@ -35,7 +36,10 @@ See "First things to do on a real machine" below for what's left.
     HTML with templates + a vendored htmx, so the tailnet-only host needs no outbound
     access. Pages: overview (kill switch + per-profile state), profiles, devices and
     activity; sign-in reuses the shared password and the same session cookie as the API.
-    Editing through the UI lands next; the API is complete for everything today.
+    **Devices are editable through the UI** (add, rename, change profile, set owner,
+    delete) - blocked to administrators, with a per-session CSRF token and an immediate
+    push to Technitium; the other pages are still read-only and the API remains complete
+    for everything.
 
 Policy is **DNS-only, best-effort** by design (no firewall-level anti-circumvention) and
 the OpenWrt router's DHCP configuration is **never touched automatically** - you manage

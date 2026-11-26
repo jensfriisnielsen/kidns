@@ -65,7 +65,7 @@ func Load(args []string) (*Config, error) {
 	logAppClassPath := fs.String("technitium-log-app-classpath", envOr("GLUE_TECHNITIUM_LOG_APP_CLASSPATH", "QueryLogsSqlite.App"), "class path of the installed Technitium query-log app, as required by /api/logs/query")
 	ntfyURL := fs.String("ntfy-url", envOr("GLUE_NTFY_URL", ""), "base URL of the ntfy instance to push alerts to")
 	ntfyTopic := fs.String("ntfy-topic", envOr("GLUE_NTFY_TOPIC", ""), "ntfy topic to publish alerts to")
-	scheduleTick := fs.String("schedule-tick-interval", envOr("GLUE_SCHEDULE_TICK_INTERVAL", "30s"), "how often the scheduler re-evaluates state (Go duration)")
+	scheduleTick := fs.String("schedule-tick-interval", envOr("GLUE_SCHEDULE_TICK_INTERVAL", "1m"), "how often the scheduler re-evaluates state (Go duration)")
 	logPoll := fs.String("log-poll-interval", envOr("GLUE_LOG_POLL_INTERVAL", "15s"), "how often the alerter polls Technitium's query log (Go duration)")
 	credentialsFile := fs.String("credentials-file", envOr("GLUE_CREDENTIALS_FILE", ""), "path to a dotenv-style file containing secrets (TECHNITIUM_API_TOKEN, NTFY_AUTH_TOKEN, GLUE_SHARED_PASSWORD_HASH)")
 	gitStateDir := fs.String("git-state-dir", envOr("GLUE_GIT_STATE_DIR", ""), "git working tree to mirror the policy state into (empty = disabled)")

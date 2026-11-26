@@ -68,6 +68,16 @@ button, .link { font: inherit; }
 button { background: var(--accent); color: #fff; border: 0; border-radius: 8px; padding: 0.5rem 0.9rem; cursor: pointer; }
 button.link { background: none; color: var(--muted); padding: 0.25rem; }
 button.link:hover { color: var(--ink); }
+button.danger { background: var(--on); }
+
+form input, form select { font: inherit; padding: 0.4rem 0.5rem; border: 1px solid var(--line); border-radius: 8px; background: var(--panel); color: var(--ink); }
+form.stack { display: grid; gap: 0.6rem; max-width: 30rem; margin: 0.5rem 0; }
+form.stack label { display: grid; gap: 0.2rem; font-size: 0.85rem; }
+form.inline { display: flex; gap: 0.4rem; align-items: center; }
+form.inline button { padding: 0.25rem 0.6rem; }
+details summary { cursor: pointer; color: var(--accent); font-size: 0.9rem; }
+details form { margin-top: 0.5rem; }
+details button.danger { font-size: 0.85rem; padding: 0.25rem 0.6rem; }
 
 .centered { display: flex; align-items: center; justify-content: center; min-height: 100vh; }
 .button { display: block; text-align: center; background: var(--accent); color: #fff; padding: 0.5rem 0.9rem; border-radius: 8px; text-decoration: none; }

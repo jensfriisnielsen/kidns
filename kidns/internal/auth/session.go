@@ -25,11 +25,14 @@ const SessionTTL = 30 * 24 * time.Hour
 // admin.
 const BreakGlassUsername = "admin"
 
-// Session is who a cookie belongs to.
+// Session is who a cookie belongs to. CSRF is a per-session token minted at
+// login; the HTML forms carry it and the UI checks it on every mutating POST,
+// so a form submitted from another origin (or a stale page) is refused.
 type Session struct {
 	Username string
 	Role     string
 	Expiry   time.Time
+	CSRF     string
 }
 
 // SessionStore is an in-memory, process-local session table. Restarting the
@@ -43,18 +46,30 @@ func NewSessionStore() *SessionStore {
 	return &SessionStore{sessions: map[string]Session{}}
 }
 
-// Create issues a session token for an authenticated identity.
+// Create issues a session token for an authenticated identity, along with the
+// per-session CSRF token the HTML forms will carry.
 func (s *SessionStore) Create(username, role string) (string, error) {
-	buf := make([]byte, 32)
-	if _, err := rand.Read(buf); err != nil {
+	token, err := randomHex(32)
+	if err != nil {
 		return "", err
 	}
-	token := hex.EncodeToString(buf)
+	csrf, err := randomHex(32)
+	if err != nil {
+		return "", err
+	}
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.sessions[token] = Session{Username: username, Role: role, Expiry: time.Now().Add(SessionTTL)}
+	s.sessions[token] = Session{Username: username, Role: role, Expiry: time.Now().Add(SessionTTL), CSRF: csrf}
 	return token, nil
+}
+
+func randomHex(n int) (string, error) {
+	buf := make([]byte, n)
+	if _, err := rand.Read(buf); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(buf), nil
 }
 
 // Lookup returns the session a token identifies, if it is still valid.

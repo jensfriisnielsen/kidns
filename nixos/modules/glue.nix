@@ -97,8 +97,8 @@ in
 
     scheduleTickInterval = mkOption {
       type = types.str;
-      default = "30s";
-      description = "Go duration string: how often the scheduler re-evaluates weekly windows/overrides/kill switch against Technitium.";
+      default = "1m";
+      description = "Go duration string: how often the scheduler re-evaluates weekly windows/overrides/kill switch against Technitium. Edits trigger an immediate apply; this is the background safety net, so it can be a minute rather than seconds.";
     };
 
     logPollInterval = mkOption {

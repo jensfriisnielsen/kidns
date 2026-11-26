@@ -16,9 +16,11 @@ concrete next slices in order.
 | mon: glue UI served at `kidns.jaoa.dk` (Traefik file provider + firewall rule) | friis/mon `master` | PR #33 (`6ffe242`) |
 | people, roles, sign-in identity, source-IP tracking, `kidns passwd` | kidns `master` | `84490ee` |
 | OIDC single sign-on, group roles, first-login provisioning | kidns `master` | `a5a3fd0` |
+| **Devices editable in the web UI** (add / rename / change profile / set owner / delete; admin-only, per-session CSRF, immediate Technitium push) | `feat/devices-ui` (local, unpushed) | this branch |
 
-Everything above is on `master` in its repo. The only local, unpushed commit is
-this plan document itself.
+Everything above except the last row is on `master`. The devices-editing work sits on
+the local branch `feat/devices-ui` (unpushed), which also carries this plan document;
+jaoa pushes. The default scheduler tick moved 30s -> 1m there too.
 
 ### Merged but NOT yet switched on in production
 
@@ -101,9 +103,12 @@ break-glass (recommended - yes).
 The UI is read-only today; the API already supports all of it. Slice in this order,
 each independently deployable:
 
-1. **Devices**: change a device's profile (one control), rename, set owner, delete.
-   Reuse `POST /api/v1/devices/{id}/profile` semantics; after a change the existing
-   `applyNowBestEffort` path pushes to Technitium.
+1. ~~**Devices**~~ **DONE** on `feat/devices-ui`: an "Add device" form and per-row
+   inline editing (a profile select+Save, plus rename/IP/MAC/owner/delete behind an
+   "Edit" disclosure). Admin-only, with a per-session CSRF token on every mutating
+   form; a successful POST 303s back to `/devices`, a rejected one re-renders with an
+   inline banner and the values you typed. Writes push to Technitium immediately
+   (device mapping + `ApplyNow`); the background tick is the safety net.
 2. **Profiles**: create/edit name/description/unrestricted, tick which named
    blocklists and allowlists apply, edit custom allow/block domains.
 3. **Schedules**: a weekly grid editor (day x window). The store only keeps
@@ -163,6 +168,15 @@ does not resubmit); htmx is only needed for inline partials.
   hourly on mon, or a manual `nixos-rebuild`).
 - **The shared password is the break-glass admin identity**, so an IdP outage can
   never lock the household out of its own DNS.
+- **Web UI writes are admin-only and CSRF-protected.** `auth.Session` carries a
+  per-session `CSRF` token; `render()` sets `CanEdit` (admin) on every page; mutating
+  routes chain `requireAdmin(requireCSRF(handler))`. Mutations call the store and then
+  sync Technitium best-effort (`syncDevice`: Set/RemoveDeviceMapping + `sched.ApplyNow`)
+  - the store is the source of truth, a Technitium hiccup must not lose a save.
+- **The default scheduler tick is 1m** (was 30s), in `config.go`, `nixos/modules/glue.nix`
+  and the README. Edits apply immediately; the tick only catches time-driven transitions
+  (window boundaries, override/kill-switch expiry), so a boundary can flip up to a minute
+  late - deliberately accepted.
 
 ## Conventions
 

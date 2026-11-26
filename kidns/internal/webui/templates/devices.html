@@ -1,14 +1,86 @@
 {{define "content"}}
 <h1>Devices</h1>
 <p class="muted">A device is matched to a profile by the IP address it uses on your network. A device that signs in can be added automatically.</p>
+
+{{if .CanEdit}}
+<section class="profile">
+  <h2>Add a device</h2>
+  <form method="post" action="/devices" class="stack">
+    <input type="hidden" name="csrf" value="{{.CSRF}}">
+    <label>Name
+      <input name="name" value="{{.AddName}}" placeholder="e.g. Lea's iPad" required>
+    </label>
+    <label>IP address
+      <input name="ip" value="{{.AddIP}}" placeholder="e.g. 192.168.1.42" required>
+    </label>
+    <label>MAC <span class="muted">(optional)</span>
+      <input name="mac" value="{{.AddMAC}}" placeholder="aa:bb:cc:dd:ee:ff">
+    </label>
+    <label>Profile
+      <select name="profile_id" required>
+        <option value="">choose…</option>
+        {{range .ProfileOptions}}<option value="{{.ID}}"{{if eq .ID $.AddProfileID}} selected{{end}}>{{.Name}}</option>{{end}}
+      </select>
+    </label>
+    <label>Belongs to <span class="muted">(optional)</span>
+      <input name="owner" list="people" value="{{.AddOwner}}" placeholder="(unassigned)">
+    </label>
+    <button type="submit">Add device</button>
+  </form>
+</section>
+{{end}}
+
 <table>
-  <thead><tr><th>Device</th><th>IP</th><th>MAC</th><th>Profile</th><th>Belongs to</th></tr></thead>
+  <thead><tr><th>Device</th><th>IP</th><th>MAC</th><th>Profile</th><th>Belongs to</th>{{if .CanEdit}}<th>Manage</th>{{end}}</tr></thead>
   <tbody>
   {{range .Devices}}
-    <tr><td>{{.Name}}</td><td>{{.IP}}</td><td>{{if .MAC}}{{.MAC}}{{else}}<span class="muted">—</span>{{end}}</td><td>{{.Profile}}</td><td>{{if .Owner}}{{.Owner}}{{else}}<span class="muted">—</span>{{end}}</td></tr>
+    {{$row := .}}
+    <tr>
+      <td>{{.Name}}</td>
+      <td>{{.IP}}</td>
+      <td>{{if .MAC}}{{.MAC}}{{else}}<span class="muted">—</span>{{end}}</td>
+      <td>
+        {{if $.CanEdit}}
+        <form method="post" action="/devices/{{.ID}}/profile" class="inline">
+          <input type="hidden" name="csrf" value="{{$.CSRF}}">
+          <select name="profile_id">
+            {{range $.ProfileOptions}}<option value="{{.ID}}"{{if eq .ID $row.SelectedProfileID}} selected{{end}}>{{.Name}}</option>{{end}}
+          </select>
+          <button type="submit">Save</button>
+        </form>
+        {{else}}{{.Profile}}{{end}}
+      </td>
+      <td>{{if .Owner}}{{.Owner}}{{else}}<span class="muted">—</span>{{end}}</td>
+      {{if $.CanEdit}}
+      <td>
+        <details{{if eq .ID $.EditID}} open{{end}}>
+          <summary>Edit</summary>
+          <form method="post" action="/devices/{{.ID}}" class="stack">
+            <input type="hidden" name="csrf" value="{{$.CSRF}}">
+            <label>Name<input name="name" value="{{if eq .ID $.EditID}}{{$.EditName}}{{else}}{{.Name}}{{end}}"></label>
+            <label>IP<input name="ip" value="{{if eq .ID $.EditID}}{{$.EditIP}}{{else}}{{.IP}}{{end}}"></label>
+            <label>MAC<input name="mac" value="{{if eq .ID $.EditID}}{{$.EditMAC}}{{else}}{{.MAC}}{{end}}"></label>
+            <label>Belongs to<input name="owner" list="people" value="{{if eq .ID $.EditID}}{{$.EditOwner}}{{else}}{{.Owner}}{{end}}"></label>
+            <label>Profile
+              <select name="profile_id">
+                {{range $.ProfileOptions}}<option value="{{.ID}}"{{if eq .ID $row.SelectedProfileID}} selected{{end}}>{{.Name}}</option>{{end}}
+              </select>
+            </label>
+            <button type="submit">Save changes</button>
+          </form>
+          <form method="post" action="/devices/{{.ID}}/delete" onsubmit="return confirm('Delete {{.Name}}? This cannot be undone.');">
+            <input type="hidden" name="csrf" value="{{$.CSRF}}">
+            <button class="danger" type="submit">Delete</button>
+          </form>
+        </details>
+      </td>
+      {{end}}
+    </tr>
   {{else}}
-    <tr><td colspan="5" class="muted">No devices yet.</td></tr>
+    <tr><td colspan="6" class="muted">No devices yet.</td></tr>
   {{end}}
   </tbody>
 </table>
+
+<datalist id="people">{{range .People}}<option value="{{.}}"></option>{{end}}</datalist>
 {{end}}

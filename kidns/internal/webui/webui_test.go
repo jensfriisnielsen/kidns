@@ -287,3 +287,240 @@ func TestScheduleSummaryIsMondayFirst(t *testing.T) {
 		t.Fatalf("scheduleSummary = %q, want %q", got, want)
 	}
 }
+
+// ---------- device editing (phase 2b) ----------
+
+// loginAndCSRF signs in and returns the session cookie plus the server-side CSRF
+// token the forms would carry.
+func loginAndCSRF(t *testing.T, f fixture, form url.Values) (*http.Cookie, string) {
+	t.Helper()
+	rec := do(f.ui, postForm("/login", form))
+	c := sessionCookie(rec)
+	if c == nil {
+		t.Fatalf("login with %v did not set a session cookie", form)
+	}
+	sess, ok := f.ui.sessions.Lookup(c.Value)
+	if !ok {
+		t.Fatal("session not found after login")
+	}
+	return c, sess.CSRF
+}
+
+func adminLogin(t *testing.T, f fixture) (*http.Cookie, string) {
+	t.Helper()
+	return loginAndCSRF(t, f, url.Values{"password": {sharedPassword}})
+}
+
+func userLogin(t *testing.T, f fixture) (*http.Cookie, string) {
+	t.Helper()
+	return loginAndCSRF(t, f, url.Values{"username": {"lea"}, "password": {leaPassword}})
+}
+
+func postAs(ui *UI, path string, form url.Values, cookie *http.Cookie) *httptest.ResponseRecorder {
+	req := postForm(path, form)
+	req.AddCookie(cookie)
+	rec := httptest.NewRecorder()
+	ui.ServeHTTP(rec, req)
+	return rec
+}
+
+func getAs(ui *UI, path string, cookie *http.Cookie) *httptest.ResponseRecorder {
+	req := httptest.NewRequest(http.MethodGet, path, nil)
+	req.AddCookie(cookie)
+	rec := httptest.NewRecorder()
+	ui.ServeHTTP(rec, req)
+	return rec
+}
+
+func profileIDForm(id int64) string { return strconv.FormatInt(id, 10) }
+
+func TestAdminCreatesDeviceThroughTheForm(t *testing.T) {
+	f := newFixture(t)
+	cookie, csrf := adminLogin(t, f)
+	before := deviceCount(t, f.st)
+	ip := net.IPv4(10, 20, 30, 50).String()
+
+	rec := postAs(f.ui, "/devices", url.Values{
+		"csrf":       {csrf},
+		"name":       {"New Phone"},
+		"ip":         {ip},
+		"mac":        {"11:22:33:44:55:66"},
+		"owner":      {"lea"},
+		"profile_id": {profileIDForm(f.p.ID)},
+	}, cookie)
+	if rec.Code != http.StatusSeeOther || rec.Header().Get("Location") != "/devices" {
+		t.Fatalf("create: code=%d location=%q, want 303 /devices", rec.Code, rec.Header().Get("Location"))
+	}
+	if got := deviceCount(t, f.st); got != before+1 {
+		t.Fatalf("device count = %d, want %d", got, before+1)
+	}
+	d, err := f.st.GetDeviceByIP(ip)
+	if err != nil {
+		t.Fatalf("device was not created: %v", err)
+	}
+	if d.Name != "New Phone" || d.Owner != "lea" || d.ProfileID != f.p.ID || d.MAC != "11:22:33:44:55:66" {
+		t.Fatalf("created device = %+v", d)
+	}
+}
+
+func TestNonAdminCannotChangeDevices(t *testing.T) {
+	f := newFixture(t)
+	cookie, csrf := userLogin(t, f) // lea is a plain user
+	before := deviceCount(t, f.st)
+
+	rec := postAs(f.ui, "/devices", url.Values{
+		"csrf":       {csrf},
+		"name":       {"Sneaky"},
+		"ip":         {net.IPv4(10, 20, 30, 51).String()},
+		"profile_id": {profileIDForm(f.p.ID)},
+	}, cookie)
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("non-admin create: code=%d, want 403", rec.Code)
+	}
+	if !strings.Contains(rec.Body.String(), "administrator") {
+		t.Fatalf("non-admin page should explain the refusal")
+	}
+	if got := deviceCount(t, f.st); got != before {
+		t.Fatalf("non-admin created a device (count = %d, want %d)", got, before)
+	}
+}
+
+func TestDeviceWriteRejectedWithoutCSRF(t *testing.T) {
+	f := newFixture(t)
+	cookie, _ := adminLogin(t, f)
+	before := deviceCount(t, f.st)
+
+	for _, form := range []url.Values{
+		{"name": {"No Token"}, "ip": {net.IPv4(10, 20, 30, 52).String()}, "profile_id": {profileIDForm(f.p.ID)}},
+		{"csrf": {"not-the-token"}, "name": {"Bad Token"}, "ip": {net.IPv4(10, 20, 30, 53).String()}, "profile_id": {profileIDForm(f.p.ID)}},
+	} {
+		if rec := postAs(f.ui, "/devices", form, cookie); rec.Code != http.StatusForbidden {
+			t.Fatalf("missing/bad CSRF: code=%d, want 403", rec.Code)
+		}
+	}
+	if got := deviceCount(t, f.st); got != before {
+		t.Fatalf("a CSRF-less write created a device (count = %d, want %d)", got, before)
+	}
+}
+
+func TestDuplicateIPIsRejectedWithABanner(t *testing.T) {
+	f := newFixture(t)
+	cookie, csrf := adminLogin(t, f)
+	before := deviceCount(t, f.st)
+
+	rec := postAs(f.ui, "/devices", url.Values{
+		"csrf":       {csrf},
+		"name":       {"Clash"},
+		"ip":         {knownAddr}, // already the Lea iPad's address
+		"profile_id": {profileIDForm(f.p.ID)},
+	}, cookie)
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("duplicate IP: code=%d, want 409", rec.Code)
+	}
+	if !strings.Contains(rec.Body.String(), "already exists") {
+		t.Fatalf("expected an 'already exists' banner")
+	}
+	if got := deviceCount(t, f.st); got != before {
+		t.Fatalf("duplicate IP created a device (count = %d, want %d)", got, before)
+	}
+}
+
+func TestAdminUpdatesDeviceDetails(t *testing.T) {
+	f := newFixture(t)
+	cookie, csrf := adminLogin(t, f)
+	d, err := f.st.GetDeviceByIP(knownAddr)
+	if err != nil {
+		t.Fatalf("seed device: %v", err)
+	}
+
+	rec := postAs(f.ui, "/devices/"+strconv.FormatInt(d.ID, 10), url.Values{
+		"csrf":       {csrf},
+		"name":       {"iPad (renamed)"},
+		"ip":         {knownAddr},
+		"mac":        {""},
+		"owner":      {""},
+		"profile_id": {profileIDForm(f.p.ID)},
+	}, cookie)
+	if rec.Code != http.StatusSeeOther {
+		t.Fatalf("update: code=%d, want 303", rec.Code)
+	}
+	got, err := f.st.GetDevice(d.ID)
+	if err != nil {
+		t.Fatalf("reload device: %v", err)
+	}
+	if got.Name != "iPad (renamed)" || got.Owner != "" || got.MAC != "" {
+		t.Fatalf("device after update = %+v", got)
+	}
+}
+
+func TestAdminSwitchesDeviceProfile(t *testing.T) {
+	f := newFixture(t)
+	cookie, csrf := adminLogin(t, f)
+	d, err := f.st.GetDeviceByIP(knownAddr)
+	if err != nil {
+		t.Fatalf("seed device: %v", err)
+	}
+	teens := &store.Profile{Name: "teens", TechnitiumGroup: "teens"}
+	if err := f.st.CreateProfile(teens); err != nil {
+		t.Fatalf("seed second profile: %v", err)
+	}
+
+	rec := postAs(f.ui, "/devices/"+strconv.FormatInt(d.ID, 10)+"/profile", url.Values{
+		"csrf":       {csrf},
+		"profile_id": {profileIDForm(teens.ID)},
+	}, cookie)
+	if rec.Code != http.StatusSeeOther {
+		t.Fatalf("profile switch: code=%d, want 303", rec.Code)
+	}
+	got, err := f.st.GetDevice(d.ID)
+	if err != nil {
+		t.Fatalf("reload device: %v", err)
+	}
+	if got.ProfileID != teens.ID {
+		t.Fatalf("device profile = %d, want %d", got.ProfileID, teens.ID)
+	}
+}
+
+func TestAdminDeletesDevice(t *testing.T) {
+	f := newFixture(t)
+	cookie, csrf := adminLogin(t, f)
+	d, err := f.st.GetDeviceByIP(knownAddr)
+	if err != nil {
+		t.Fatalf("seed device: %v", err)
+	}
+	before := deviceCount(t, f.st)
+
+	rec := postAs(f.ui, "/devices/"+strconv.FormatInt(d.ID, 10)+"/delete", url.Values{"csrf": {csrf}}, cookie)
+	if rec.Code != http.StatusSeeOther {
+		t.Fatalf("delete: code=%d, want 303", rec.Code)
+	}
+	if _, err := f.st.GetDevice(d.ID); err == nil {
+		t.Fatal("device still exists after delete")
+	}
+	if got := deviceCount(t, f.st); got != before-1 {
+		t.Fatalf("device count = %d, want %d", got, before-1)
+	}
+}
+
+func TestDevicesPageHidesWriteControlsFromNonAdmins(t *testing.T) {
+	f := newFixture(t)
+
+	adminCookie, _ := adminLogin(t, f)
+	body := getAs(f.ui, "/devices", adminCookie).Body.String()
+	for _, want := range []string{`name="csrf"`, "Add a device", "/devices/"} {
+		if !strings.Contains(body, want) {
+			t.Fatalf("admin devices page missing %q", want)
+		}
+	}
+
+	userCookie, _ := userLogin(t, f)
+	ubody := getAs(f.ui, "/devices", userCookie).Body.String()
+	for _, unwanted := range []string{`name="csrf"`, "Add a device"} {
+		if strings.Contains(ubody, unwanted) {
+			t.Fatalf("non-admin devices page leaked write controls: %q", unwanted)
+		}
+	}
+	if !strings.Contains(ubody, "Lea iPad") {
+		t.Fatalf("non-admin page should still list devices")
+	}
+}

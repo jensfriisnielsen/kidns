@@ -7,6 +7,7 @@ package webui
 import (
 	"context"
 	"crypto/rand"
+	"crypto/subtle"
 	"embed"
 	"encoding/hex"
 	"errors"
@@ -18,6 +19,7 @@ import (
 	"net/http"
 	"net/url"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -117,6 +119,10 @@ func (u *UI) routes() {
 	mux.Handle("GET /{$}", u.requireAuth(u.dashboard))
 	mux.Handle("GET /profiles", u.requireAuth(u.profilesPage))
 	mux.Handle("GET /devices", u.requireAuth(u.devicesPage))
+	mux.Handle("POST /devices", u.requireAdmin(u.requireCSRF(u.deviceCreate)))
+	mux.Handle("POST /devices/{id}", u.requireAdmin(u.requireCSRF(u.deviceUpdate)))
+	mux.Handle("POST /devices/{id}/profile", u.requireAdmin(u.requireCSRF(u.deviceProfile)))
+	mux.Handle("POST /devices/{id}/delete", u.requireAdmin(u.requireCSRF(u.deviceDelete)))
 	mux.Handle("GET /users", u.requireAuth(u.usersPage))
 	mux.Handle("GET /activity", u.requireAuth(u.activityPage))
 	mux.HandleFunc("/", u.notFound)
@@ -150,6 +156,39 @@ func (u *UI) requireAuth(next http.HandlerFunc) http.Handler {
 	})
 }
 
+// requireAdmin gates a handler on the admin role. The shared break-glass password is
+// always an admin, so a Keycloak outage can never lock the household out of its DNS.
+func (u *UI) requireAdmin(next http.HandlerFunc) http.Handler {
+	return u.requireAuth(func(w http.ResponseWriter, r *http.Request) {
+		if !auth.IsAdmin(sessionFrom(r).Role) {
+			u.renderDevices(w, r, http.StatusForbidden, page{Error: "You need an administrator account to change devices."})
+			return
+		}
+		next(w, r)
+	})
+}
+
+// requireCSRF verifies the per-session token every mutating form carries. It must run
+// after requireAuth, which is what puts the session (and its token) into the context.
+func (u *UI) requireCSRF(next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if err := r.ParseForm(); err != nil || !u.validCSRF(r) {
+			u.renderDevices(w, r, http.StatusForbidden, page{Error: "That form could not be verified. Reload the page and try again."})
+			return
+		}
+		next(w, r)
+	}
+}
+
+func (u *UI) validCSRF(r *http.Request) bool {
+	sess := sessionFrom(r)
+	got := r.PostFormValue("csrf")
+	if sess.CSRF == "" || got == "" {
+		return false
+	}
+	return subtle.ConstantTimeCompare([]byte(got), []byte(sess.CSRF)) == 1
+}
+
 func clientIP(r *http.Request) net.IP {
 	host, _, err := net.SplitHostPort(r.RemoteAddr)
 	if err != nil {
@@ -160,8 +199,13 @@ func clientIP(r *http.Request) net.IP {
 
 // identity is who a rendered page belongs to.
 func (u *UI) render(w http.ResponseWriter, r *http.Request, status int, kind string, data any) {
-	if p, ok := data.(page); ok && p.User == "" {
-		p.User = sessionFrom(r).Username
+	if p, ok := data.(page); ok {
+		sess := sessionFrom(r)
+		if p.User == "" {
+			p.User = sess.Username
+		}
+		p.CSRF = sess.CSRF
+		p.CanEdit = auth.IsAdmin(sess.Role)
 		data = p
 	}
 	tmpl, ok := u.pages[kind]
@@ -488,6 +532,13 @@ func (u *UI) profilesPage(w http.ResponseWriter, r *http.Request) {
 }
 
 func (u *UI) devicesPage(w http.ResponseWriter, r *http.Request) {
+	u.renderDevices(w, r, http.StatusOK, page{})
+}
+
+// renderDevices loads the device list, the profile choices and the known people, then
+// renders the page. Write handlers call it again (with an Error and the values the user
+// typed) to re-display the page instead of losing their input on a rejected submission.
+func (u *UI) renderDevices(w http.ResponseWriter, r *http.Request, status int, p page) {
 	devices, err := u.st.ListDevices()
 	if err != nil {
 		u.fail(w, r, err)
@@ -498,21 +549,235 @@ func (u *UI) devicesPage(w http.ResponseWriter, r *http.Request) {
 		u.fail(w, r, err)
 		return
 	}
+	users, err := u.st.ListUsers()
+	if err != nil {
+		u.fail(w, r, err)
+		return
+	}
+
 	names := make(map[int64]string, len(profiles))
-	for _, p := range profiles {
-		names[p.ID] = p.Name
+	for _, pf := range profiles {
+		names[pf.ID] = pf.Name
 	}
 	rows := make([]deviceRow, 0, len(devices))
 	for _, d := range devices {
+		selected := d.ProfileID
+		if p.EditID == d.ID && p.EditProfileID != 0 {
+			selected = p.EditProfileID // keep the profile the user just picked
+		}
 		rows = append(rows, deviceRow{
-			Name:    d.Name,
-			IP:      d.IP,
-			MAC:     d.MAC,
-			Profile: names[d.ProfileID],
-			Owner:   d.Owner,
+			ID:                d.ID,
+			Name:              d.Name,
+			IP:                d.IP,
+			MAC:               d.MAC,
+			Profile:           names[d.ProfileID],
+			ProfileID:         d.ProfileID,
+			SelectedProfileID: selected,
+			Owner:             d.Owner,
 		})
 	}
-	u.render(w, r, http.StatusOK, "devices", page{Title: "Devices", Nav: "devices", Devices: rows})
+	people := make([]string, 0, len(users))
+	for _, uu := range users {
+		people = append(people, uu.Username)
+	}
+
+	p.Devices = rows
+	p.ProfileOptions = profiles
+	p.People = people
+	if p.Title == "" {
+		p.Title = "Devices"
+	}
+	p.Nav = "devices"
+	u.render(w, r, status, "devices", p)
+}
+
+// withError sets the banner message on a page while keeping any echoed form values.
+func withError(p page, msg string) page {
+	p.Error = msg
+	return p
+}
+
+// ---------- device writes (admin only) ----------
+
+func (u *UI) deviceCreate(w http.ResponseWriter, r *http.Request) {
+	name := strings.TrimSpace(r.PostFormValue("name"))
+	ip := strings.TrimSpace(r.PostFormValue("ip"))
+	mac := strings.TrimSpace(r.PostFormValue("mac"))
+	owner := strings.TrimSpace(r.PostFormValue("owner"))
+	profileID, _ := strconv.ParseInt(r.PostFormValue("profile_id"), 10, 64)
+
+	echo := page{AddName: name, AddIP: ip, AddMAC: mac, AddOwner: owner, AddProfileID: profileID}
+	switch {
+	case name == "" || ip == "" || profileID == 0:
+		u.renderDevices(w, r, http.StatusBadRequest, withError(echo, "Name, IP address and profile are all required."))
+		return
+	case net.ParseIP(ip) == nil:
+		u.renderDevices(w, r, http.StatusBadRequest, withError(echo, "That is not a valid IP address."))
+		return
+	}
+
+	profile, err := u.st.GetProfile(profileID)
+	if errors.Is(err, store.ErrNotFound) {
+		u.renderDevices(w, r, http.StatusBadRequest, withError(echo, "That profile does not exist."))
+		return
+	} else if err != nil {
+		u.fail(w, r, err)
+		return
+	}
+
+	if _, err := u.st.GetDeviceByIP(ip); err == nil {
+		u.renderDevices(w, r, http.StatusConflict, withError(echo, fmt.Sprintf("A device with the address %s already exists.", ip)))
+		return
+	} else if !errors.Is(err, store.ErrNotFound) {
+		u.fail(w, r, err)
+		return
+	}
+
+	d := &store.Device{Name: name, IP: ip, MAC: mac, Owner: owner, ProfileID: profileID}
+	if err := u.st.CreateDevice(d); err != nil {
+		u.fail(w, r, err)
+		return
+	}
+	u.syncDevice(r.Context(), d.IP, profile.TechnitiumGroup)
+	http.Redirect(w, r, "/devices", http.StatusSeeOther)
+}
+
+func (u *UI) deviceUpdate(w http.ResponseWriter, r *http.Request) {
+	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	if err != nil {
+		u.renderDevices(w, r, http.StatusBadRequest, page{Error: "Unknown device."})
+		return
+	}
+	d, err := u.st.GetDevice(id)
+	if errors.Is(err, store.ErrNotFound) {
+		u.renderDevices(w, r, http.StatusNotFound, page{Error: "That device no longer exists."})
+		return
+	} else if err != nil {
+		u.fail(w, r, err)
+		return
+	}
+
+	name := strings.TrimSpace(r.PostFormValue("name"))
+	ip := strings.TrimSpace(r.PostFormValue("ip"))
+	mac := strings.TrimSpace(r.PostFormValue("mac"))
+	owner := strings.TrimSpace(r.PostFormValue("owner"))
+	profileID, _ := strconv.ParseInt(r.PostFormValue("profile_id"), 10, 64)
+
+	echo := page{EditID: id, EditName: name, EditIP: ip, EditMAC: mac, EditOwner: owner, EditProfileID: profileID}
+	switch {
+	case name == "" || ip == "" || profileID == 0:
+		u.renderDevices(w, r, http.StatusBadRequest, withError(echo, "Name, IP address and profile are all required."))
+		return
+	case net.ParseIP(ip) == nil:
+		u.renderDevices(w, r, http.StatusBadRequest, withError(echo, "That is not a valid IP address."))
+		return
+	}
+
+	profile, err := u.st.GetProfile(profileID)
+	if errors.Is(err, store.ErrNotFound) {
+		u.renderDevices(w, r, http.StatusBadRequest, withError(echo, "That profile does not exist."))
+		return
+	} else if err != nil {
+		u.fail(w, r, err)
+		return
+	}
+
+	if ip != d.IP {
+		if other, err := u.st.GetDeviceByIP(ip); err == nil && other.ID != id {
+			u.renderDevices(w, r, http.StatusConflict, withError(echo, fmt.Sprintf("Another device already uses the address %s.", ip)))
+			return
+		} else if err != nil && !errors.Is(err, store.ErrNotFound) {
+			u.fail(w, r, err)
+			return
+		}
+	}
+
+	oldIP := d.IP
+	d.Name, d.IP, d.MAC, d.Owner, d.ProfileID = name, ip, mac, owner, profileID
+	if err := u.st.UpdateDevice(d); err != nil {
+		u.fail(w, r, err)
+		return
+	}
+	if oldIP != ip {
+		u.clearDeviceMapping(r.Context(), oldIP)
+	}
+	u.syncDevice(r.Context(), d.IP, profile.TechnitiumGroup)
+	http.Redirect(w, r, "/devices", http.StatusSeeOther)
+}
+
+// deviceProfile is the one-control "change which profile this device uses" action.
+func (u *UI) deviceProfile(w http.ResponseWriter, r *http.Request) {
+	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	if err != nil {
+		u.renderDevices(w, r, http.StatusBadRequest, page{Error: "Unknown device."})
+		return
+	}
+	d, err := u.st.GetDevice(id)
+	if errors.Is(err, store.ErrNotFound) {
+		u.renderDevices(w, r, http.StatusNotFound, page{Error: "That device no longer exists."})
+		return
+	} else if err != nil {
+		u.fail(w, r, err)
+		return
+	}
+
+	profileID, _ := strconv.ParseInt(r.PostFormValue("profile_id"), 10, 64)
+	profile, err := u.st.GetProfile(profileID)
+	if errors.Is(err, store.ErrNotFound) {
+		u.renderDevices(w, r, http.StatusBadRequest, page{Error: "That profile does not exist."})
+		return
+	} else if err != nil {
+		u.fail(w, r, err)
+		return
+	}
+
+	if err := u.st.SetDeviceProfile(id, profileID); err != nil {
+		u.fail(w, r, err)
+		return
+	}
+	u.syncDevice(r.Context(), d.IP, profile.TechnitiumGroup)
+	http.Redirect(w, r, "/devices", http.StatusSeeOther)
+}
+
+func (u *UI) deviceDelete(w http.ResponseWriter, r *http.Request) {
+	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	if err != nil {
+		u.renderDevices(w, r, http.StatusBadRequest, page{Error: "Unknown device."})
+		return
+	}
+	d, err := u.st.GetDevice(id)
+	if errors.Is(err, store.ErrNotFound) {
+		u.renderDevices(w, r, http.StatusNotFound, page{Error: "That device no longer exists."})
+		return
+	} else if err != nil {
+		u.fail(w, r, err)
+		return
+	}
+
+	if err := u.st.DeleteDevice(id); err != nil {
+		u.fail(w, r, err)
+		return
+	}
+	u.clearDeviceMapping(r.Context(), d.IP)
+	http.Redirect(w, r, "/devices", http.StatusSeeOther)
+}
+
+// syncDevice points a device's address at its profile's Technitium group and nudges the
+// scheduler. Both are best-effort: the store is the source of truth, and a Technitium
+// hiccup must not lose a save (the same posture as adoptDevice).
+func (u *UI) syncDevice(ctx context.Context, ip, group string) {
+	if err := u.tc.SetDeviceMapping(ctx, ip, group); err != nil {
+		log.Printf("webui: device %s saved, but mapping it in Technitium failed: %v", ip, err)
+	}
+	if err := u.sched.ApplyNow(ctx); err != nil {
+		log.Printf("webui: immediate apply after a device change failed: %v", err)
+	}
+}
+
+func (u *UI) clearDeviceMapping(ctx context.Context, ip string) {
+	if err := u.tc.RemoveDeviceMapping(ctx, ip); err != nil {
+		log.Printf("webui: clearing the Technitium mapping for %s failed: %v", ip, err)
+	}
 }
 
 func (u *UI) usersPage(w http.ResponseWriter, r *http.Request) {
@@ -593,6 +858,30 @@ type page struct {
 	DeviceCount  int
 	UserCount    int
 	BlockedCount int
+
+	// CSRF is the per-session form token; CanEdit hides the write controls from
+	// non-admins. Both are filled in by render() for every page.
+	CSRF    string
+	CanEdit bool
+
+	// ProfileOptions and People populate the device form's select and owner datalist.
+	ProfileOptions []store.Profile
+	People         []string
+
+	// Values echoed back into the "add device" form after a rejected submission.
+	AddName      string
+	AddIP        string
+	AddMAC       string
+	AddOwner     string
+	AddProfileID int64
+
+	// Values echoed back into a row's edit form; EditID names the row to reopen.
+	EditID        int64
+	EditName      string
+	EditIP        string
+	EditMAC       string
+	EditOwner     string
+	EditProfileID int64
 }
 
 type profileRow struct {
@@ -608,11 +897,14 @@ type profileRow struct {
 }
 
 type deviceRow struct {
-	Name    string
-	IP      string
-	MAC     string
-	Profile string
-	Owner   string
+	ID                int64
+	Name              string
+	IP                string
+	MAC               string
+	Profile           string
+	ProfileID         int64
+	SelectedProfileID int64
+	Owner             string
 }
 
 type userRow struct {
