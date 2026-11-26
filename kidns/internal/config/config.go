@@ -39,6 +39,16 @@ type Config struct {
 	GitStateAuthorEmail string
 	GitSyncInterval     time.Duration
 
+	// OpenID Connect (optional). When Issuer and ClientID are set, the web UI
+	// offers SSO and user roles come from the IdP's groups; the shared password
+	// stays as a break-glass admin.
+	OIDCIssuer         string
+	OIDCClientID       string
+	OIDCClientSecret   string
+	OIDCRedirectURL    string
+	OIDCAdminGroup     string
+	OIDCDefaultProfile string
+
 	CredentialsFile string
 }
 
@@ -65,6 +75,11 @@ func Load(args []string) (*Config, error) {
 	gitAuthorName := fs.String("git-state-author-name", envOr("GLUE_GIT_STATE_AUTHOR_NAME", "kidns"), "commit author name for state commits")
 	gitAuthorEmail := fs.String("git-state-author-email", envOr("GLUE_GIT_STATE_AUTHOR_EMAIL", "kidns@localhost"), "commit author email for state commits")
 	gitSyncInterval := fs.String("git-state-interval", envOr("GLUE_GIT_STATE_INTERVAL", "10s"), "how often the state is checked for changes (Go duration)")
+	oidcIssuer := fs.String("oidc-issuer", envOr("GLUE_OIDC_ISSUER", ""), "OIDC issuer URL (empty = SSO disabled)")
+	oidcClientID := fs.String("oidc-client-id", envOr("GLUE_OIDC_CLIENT_ID", ""), "OIDC client id")
+	oidcRedirectURL := fs.String("oidc-redirect-url", envOr("GLUE_OIDC_REDIRECT_URL", ""), "OIDC redirect URL, e.g. https://host/auth/callback")
+	oidcAdminGroup := fs.String("oidc-admin-group", envOr("GLUE_OIDC_ADMIN_GROUP", ""), "IdP group whose members are admins (empty = nobody is admin via OIDC)")
+	oidcDefaultProfile := fs.String("oidc-default-profile", envOr("GLUE_OIDC_DEFAULT_PROFILE", ""), "profile given to users created on first OIDC login")
 
 	if err := fs.Parse(args); err != nil {
 		return nil, err
@@ -101,6 +116,11 @@ func Load(args []string) (*Config, error) {
 		GitStateAuthorName:        *gitAuthorName,
 		GitStateAuthorEmail:       *gitAuthorEmail,
 		GitSyncInterval:           gitSyncDur,
+		OIDCIssuer:                *oidcIssuer,
+		OIDCClientID:              *oidcClientID,
+		OIDCRedirectURL:           *oidcRedirectURL,
+		OIDCAdminGroup:            *oidcAdminGroup,
+		OIDCDefaultProfile:        *oidcDefaultProfile,
 		CredentialsFile:           *credentialsFile,
 	}
 
@@ -109,6 +129,7 @@ func Load(args []string) (*Config, error) {
 	cfg.TechnitiumAPIToken = os.Getenv("TECHNITIUM_API_TOKEN")
 	cfg.NtfyAuthToken = os.Getenv("NTFY_AUTH_TOKEN")
 	cfg.SharedPasswordHash = os.Getenv("GLUE_SHARED_PASSWORD_HASH")
+	cfg.OIDCClientSecret = os.Getenv("OIDC_CLIENT_SECRET")
 
 	if cfg.CredentialsFile != "" {
 		secrets, err := loadDotenv(cfg.CredentialsFile)
@@ -123,6 +144,9 @@ func Load(args []string) (*Config, error) {
 		}
 		if v, ok := secrets["GLUE_SHARED_PASSWORD_HASH"]; ok {
 			cfg.SharedPasswordHash = v
+		}
+		if v, ok := secrets["OIDC_CLIENT_SECRET"]; ok {
+			cfg.OIDCClientSecret = v
 		}
 	}
 

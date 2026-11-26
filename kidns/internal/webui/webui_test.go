@@ -72,7 +72,13 @@ func newFixture(t *testing.T) fixture {
 	tc := technitium.NewClient("[IP_ADDRESS]", "token", "app", "cls")
 	sched := scheduler.New(st, tc, time.Minute)
 
-	ui, err := New(st, tc, sched, auth.HashPassword(sharedPassword), auth.NewSessionStore())
+	ui, err := New(Options{
+		Store:        st,
+		Technitium:   tc,
+		Scheduler:    sched,
+		PasswordHash: auth.HashPassword(sharedPassword),
+		Sessions:     auth.NewSessionStore(),
+	})
 	if err != nil {
 		t.Fatalf("new ui: %v", err)
 	}

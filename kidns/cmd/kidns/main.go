@@ -31,6 +31,7 @@ import (
 	"github.com/jensfriisnielsen/kidns/internal/api"
 	"github.com/jensfriisnielsen/kidns/internal/auth"
 	"github.com/jensfriisnielsen/kidns/internal/config"
+	"github.com/jensfriisnielsen/kidns/internal/oidc"
 	"github.com/jensfriisnielsen/kidns/internal/scheduler"
 	"github.com/jensfriisnielsen/kidns/internal/state"
 	"github.com/jensfriisnielsen/kidns/internal/store"
@@ -118,7 +119,28 @@ func runServe(args []string) error {
 			filepath.Join(cfg.GitStateDir, cfg.GitStateFile), cfg.GitStateRemote, cfg.GitStateBranch, cfg.GitSyncInterval)
 	}
 
-	srv := api.NewServer(st, tc, sched, cfg)
+	// Single sign-on is optional: a discovery failure logs and leaves the local
+	// password path working rather than refusing to start.
+	var idp *oidc.Provider
+	if cfg.OIDCIssuer != "" && cfg.OIDCClientID != "" {
+		discoveryCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+		p, err := oidc.New(discoveryCtx, oidc.Config{
+			Issuer:       cfg.OIDCIssuer,
+			ClientID:     cfg.OIDCClientID,
+			ClientSecret: cfg.OIDCClientSecret,
+			RedirectURL:  cfg.OIDCRedirectURL,
+			AdminGroup:   cfg.OIDCAdminGroup,
+		})
+		cancel()
+		if err != nil {
+			log.Printf("kidns: single sign-on disabled: %v", err)
+		} else {
+			idp = p
+			log.Printf("kidns: single sign-on enabled (issuer %s)", cfg.OIDCIssuer)
+		}
+	}
+
+	srv := api.NewServer(st, tc, sched, cfg, idp)
 
 	addr := net.JoinHostPort(cfg.ListenAddress, strconv.Itoa(cfg.Port))
 	httpServer := &http.Server{

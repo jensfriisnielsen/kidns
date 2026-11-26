@@ -11,6 +11,12 @@
   <h1>kidns</h1>
   <p class="muted">Sign in to manage the household DNS policy.</p>
   {{if .Error}}<div class="banner error">{{.Error}}</div>{{end}}
+  {{if .OIDCEnabled}}
+  <p class="muted small">Use your household account:</p>
+  <a class="button" href="/auth/login">Sign in with your account</a>
+  <hr class="sep">
+  <p class="muted small">Or use a local password:</p>
+  {{end}}
   <form method="post" action="/login">
     <input type="hidden" name="next" value="{{.Next}}">
     <label for="username">Your name <span class="muted">(optional)</span></label>

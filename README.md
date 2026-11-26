@@ -95,9 +95,33 @@ needs credentials for it - hand in a deploy key via
 `gitState.extraEnvironment = { GIT_SSH_COMMAND = "ssh -i ..."; }`). kidns itself never
 stores a git secret.
 
-`users` is emitted for shape stability but not yet persisted: importing a document with a
-non-empty `users` section fails loudly (rather than silently dropping it) until the OIDC
-phase adds the users table.
+`users` is real: people and device owners round-trip through the document. Passwords and
+OIDC subjects are deliberately internal and never written to git.
+
+## People and sign-in
+
+The service knows *people*, not just devices.
+
+- **Local passwords** (works today, no IdP needed): `kidns passwd --username lea
+  --password-stdin --role user --profile kids` creates a person or sets their password.
+- **Single sign-on**: point it at an OIDC provider and the login page offers it.
+  ```
+  --oidc-issuer         https://auth.example/realms/jaoa
+  --oidc-client-id      kidns
+  --oidc-redirect-url   https://kidns.example/auth/callback
+  --oidc-admin-group    kidns-admin     # members become admins; unset = nobody is
+  --oidc-default-profile kids           # profile given to people created on first login
+  # client secret goes in the credentials file as: OIDC_CLIENT_SECRET=...
+  ```
+  The IdP client needs the redirect URI above and must put **groups** in the ID token
+  (Keycloak: a Group Membership mapper on the client). People are provisioned on first
+  login; a name already linked to a *different* subject is refused rather than rebound.
+- **Roles**: `admin` or `user`; the shared household password is a **break-glass admin**,
+  so an IdP outage cannot lock you out of your own DNS.
+- **Source-IP tracking**: signing in records the address you came from (loopback/RFC1918/
+  link-local/ULA/CGNAT only - a phone on mobile data is ignored) and, if no device already
+  owns that address, **adopts it** as your device pointed at your profile. A manual
+  assignment always wins.
 
 ## Repo layout
 

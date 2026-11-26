@@ -6,7 +6,9 @@ package webui
 
 import (
 	"context"
+	"crypto/rand"
 	"embed"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"html/template"
@@ -21,6 +23,7 @@ import (
 
 	"github.com/jensfriisnielsen/kidns/internal/auth"
 	"github.com/jensfriisnielsen/kidns/internal/netx"
+	"github.com/jensfriisnielsen/kidns/internal/oidc"
 	"github.com/jensfriisnielsen/kidns/internal/scheduler"
 	"github.com/jensfriisnielsen/kidns/internal/store"
 	"github.com/jensfriisnielsen/kidns/internal/technitium"
@@ -34,6 +37,21 @@ var files embed.FS
 // without colliding with the others.
 var contentPages = []string{"dashboard", "profiles", "devices", "users", "activity", "notfound"}
 
+// oidcStateCookieName carries the anti-CSRF state between /auth/login and the
+// provider's callback.
+const oidcStateCookieName = "kidns_oidc_state"
+
+// Options configures the UI.
+type Options struct {
+	Store              *store.Store
+	Technitium         *technitium.Client
+	Scheduler          *scheduler.Scheduler
+	PasswordHash       string
+	Sessions           *auth.SessionStore
+	OIDC               *oidc.Provider // nil = single-sign-on disabled
+	OIDCDefaultProfile string         // profile given to users created on first SSO login
+}
+
 // UI serves the HTML front end.
 type UI struct {
 	st       *store.Store
@@ -42,6 +60,9 @@ type UI struct {
 	password string
 	sessions *auth.SessionStore
 
+	oidc               *oidc.Provider
+	oidcDefaultProfile string
+
 	pages  map[string]*template.Template
 	static http.Handler
 	mux    *http.ServeMux
@@ -49,7 +70,7 @@ type UI struct {
 
 // New builds the UI. A template/asset error is returned rather than panicking so
 // the caller can fall back to API-only.
-func New(st *store.Store, tc *technitium.Client, sched *scheduler.Scheduler, passwordHash string, sessions *auth.SessionStore) (*UI, error) {
+func New(opt Options) (*UI, error) {
 	pages := make(map[string]*template.Template, len(contentPages)+1)
 	for _, name := range contentPages {
 		t, err := template.New("").ParseFS(files, "templates/base.html", "templates/"+name+".html")
@@ -69,13 +90,15 @@ func New(st *store.Store, tc *technitium.Client, sched *scheduler.Scheduler, pas
 		return nil, err
 	}
 	u := &UI{
-		st:       st,
-		tc:       tc,
-		sched:    sched,
-		password: passwordHash,
-		sessions: sessions,
-		pages:    pages,
-		static:   http.FileServer(http.FS(assets)),
+		st:                 opt.Store,
+		tc:                 opt.Technitium,
+		sched:              opt.Scheduler,
+		password:           opt.PasswordHash,
+		sessions:           opt.Sessions,
+		oidc:               opt.OIDC,
+		oidcDefaultProfile: opt.OIDCDefaultProfile,
+		pages:              pages,
+		static:             http.FileServer(http.FS(assets)),
 	}
 	u.routes()
 	return u, nil
@@ -88,6 +111,8 @@ func (u *UI) routes() {
 	mux.HandleFunc("GET /login", u.loginForm)
 	mux.HandleFunc("POST /login", u.loginSubmit)
 	mux.HandleFunc("POST /logout", u.logout)
+	mux.HandleFunc("GET /auth/login", u.oidcLogin)
+	mux.HandleFunc("GET /auth/callback", u.oidcCallback)
 	mux.Handle("GET /assets/", http.StripPrefix("/assets/", u.static))
 	mux.Handle("GET /{$}", u.requireAuth(u.dashboard))
 	mux.Handle("GET /profiles", u.requireAuth(u.profilesPage))
@@ -166,7 +191,11 @@ func (u *UI) fail(w http.ResponseWriter, r *http.Request, err error) {
 // ---------- auth handlers ----------
 
 func (u *UI) loginForm(w http.ResponseWriter, r *http.Request) {
-	u.render(w, r, http.StatusOK, "login", page{Title: "Sign in", Next: r.URL.Query().Get("next")})
+	u.render(w, r, http.StatusOK, "login", page{
+		Title:       "Sign in",
+		Next:        r.URL.Query().Get("next"),
+		OIDCEnabled: u.oidc != nil,
+	})
 }
 
 // loginSubmit accepts either a username + that user's local password, or no
@@ -223,6 +252,140 @@ func (u *UI) logout(w http.ResponseWriter, r *http.Request) {
 	}
 	auth.ClearCookie(w)
 	http.Redirect(w, r, "/login", http.StatusSeeOther)
+}
+
+// ---------- single sign-on (OIDC) ----------
+
+// oidcLogin starts the authorization-code flow.
+func (u *UI) oidcLogin(w http.ResponseWriter, r *http.Request) {
+	if u.oidc == nil {
+		http.Redirect(w, r, "/login", http.StatusSeeOther)
+		return
+	}
+	state, err := randomState()
+	if err != nil {
+		u.render(w, r, http.StatusInternalServerError, "login", page{Title: "Sign in", Error: "Could not start sign-in."})
+		return
+	}
+	http.SetCookie(w, &http.Cookie{
+		Name:     oidcStateCookieName,
+		Value:    state,
+		Path:     "/",
+		HttpOnly: true,
+		SameSite: http.SameSiteLaxMode,
+		MaxAge:   600,
+	})
+	http.Redirect(w, r, u.oidc.AuthCodeURL(state), http.StatusSeeOther)
+}
+
+// oidcCallback finishes the flow: verify state, exchange the code, map the
+// identity onto a user, then sign that user in.
+func (u *UI) oidcCallback(w http.ResponseWriter, r *http.Request) {
+	if u.oidc == nil {
+		http.Redirect(w, r, "/login", http.StatusSeeOther)
+		return
+	}
+	q := r.URL.Query()
+	if e := q.Get("error"); e != "" {
+		u.loginFailed(w, r, "Sign-in was refused: "+e)
+		return
+	}
+	cookie, err := r.Cookie(oidcStateCookieName)
+	if err != nil || cookie.Value == "" || q.Get("state") != cookie.Value {
+		u.loginFailed(w, r, "Sign-in could not be verified. Please try again.")
+		return
+	}
+	auth.ClearCookieNamed(w, oidcStateCookieName)
+
+	ident, err := u.oidc.Exchange(r.Context(), q.Get("code"))
+	if err != nil {
+		log.Printf("webui: oidc exchange failed: %v", err)
+		u.loginFailed(w, r, "Sign-in failed. Please try again.")
+		return
+	}
+
+	user, err := u.userForIdentity(ident)
+	if err != nil {
+		log.Printf("webui: mapping OIDC identity %q: %v", ident.Username, err)
+		u.loginFailed(w, r, "This account is not allowed to sign in here.")
+		return
+	}
+
+	token, err := u.sessions.Create(user.Username, user.Role)
+	if err != nil {
+		u.loginFailed(w, r, "Could not create a session.")
+		return
+	}
+	auth.SetCookie(w, token)
+	u.recordLogin(r, user.Username)
+	http.Redirect(w, r, "/", http.StatusSeeOther)
+}
+
+// userForIdentity maps a verified IdP identity onto a user row, provisioning one
+// on first login. An admin can pre-create the person by name; a name already
+// linked to a DIFFERENT subject is refused rather than rebound.
+func (u *UI) userForIdentity(ident oidc.Identity) (*store.User, error) {
+	if user, err := u.st.GetUserByOIDCSubject(ident.Subject); err == nil {
+		return user, nil
+	} else if !errors.Is(err, store.ErrNotFound) {
+		return nil, err
+	}
+
+	user, err := u.st.GetUserByUsername(ident.Username)
+	switch {
+	case err == nil:
+		if user.OIDCSubject != "" && user.OIDCSubject != ident.Subject {
+			return nil, fmt.Errorf("username %q is already linked to another identity", ident.Username)
+		}
+		user.OIDCSubject = ident.Subject
+		if err := u.st.UpdateUser(user); err != nil {
+			return nil, err
+		}
+		return user, nil
+	case !errors.Is(err, store.ErrNotFound):
+		return nil, err
+	}
+
+	role := store.RoleUser
+	if u.oidc.IsAdmin(ident) {
+		role = store.RoleAdmin
+	}
+	user = &store.User{Username: ident.Username, Role: role, OIDCSubject: ident.Subject}
+	if u.oidcDefaultProfile != "" {
+		p, err := u.profileByName(u.oidcDefaultProfile)
+		if err != nil {
+			log.Printf("webui: oidc default profile %q unusable: %v", u.oidcDefaultProfile, err)
+		} else {
+			id := p.ID
+			user.ProfileID = &id
+		}
+	}
+	if err := u.st.CreateUser(user); err != nil {
+		return nil, err
+	}
+	log.Printf("webui: provisioned %q from OIDC (role %s)", user.Username, user.Role)
+	return user, nil
+}
+
+func (u *UI) profileByName(name string) (*store.Profile, error) {
+	profiles, err := u.st.ListProfiles()
+	if err != nil {
+		return nil, err
+	}
+	for i := range profiles {
+		if profiles[i].Name == name {
+			return &profiles[i], nil
+		}
+	}
+	return nil, store.ErrNotFound
+}
+
+func randomState() (string, error) {
+	buf := make([]byte, 16)
+	if _, err := rand.Read(buf); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(buf), nil
 }
 
 // recordLogin remembers where a user signed in from, and adopts that address as
@@ -415,6 +578,9 @@ type page struct {
 	Error string
 	Next  string
 	User  string
+
+	// OIDCEnabled shows the single-sign-on button on the login page.
+	OIDCEnabled bool
 
 	Username string // echoed back on a failed login
 

@@ -134,3 +134,16 @@ func ClearCookie(w http.ResponseWriter) {
 		MaxAge:   -1,
 	})
 }
+
+// ClearCookieNamed expires an arbitrary cookie (used for the short-lived OIDC
+// state cookie once the callback has consumed it).
+func ClearCookieNamed(w http.ResponseWriter, name string) {
+	http.SetCookie(w, &http.Cookie{
+		Name:     name,
+		Value:    "",
+		Path:     "/",
+		HttpOnly: true,
+		SameSite: http.SameSiteLaxMode,
+		MaxAge:   -1,
+	})
+}
