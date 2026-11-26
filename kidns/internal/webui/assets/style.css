@@ -24,6 +24,8 @@ header {
   position: sticky; top: 0;
 }
 .brand { font-weight: 700; font-size: 1.15rem; color: var(--ink); text-decoration: none; }
+.who { color: var(--muted); font-size: 0.85rem; }
+.small { font-size: 0.8rem; }
 nav { display: flex; gap: 1rem; flex: 1; }
 nav a { color: var(--muted); text-decoration: none; padding: 0.25rem 0; }
 nav a.active, nav a:hover { color: var(--ink); }

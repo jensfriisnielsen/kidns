@@ -23,11 +23,13 @@ import (
 	"os/signal"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"syscall"
 	"time"
 
 	"github.com/jensfriisnielsen/kidns/internal/alerter"
 	"github.com/jensfriisnielsen/kidns/internal/api"
+	"github.com/jensfriisnielsen/kidns/internal/auth"
 	"github.com/jensfriisnielsen/kidns/internal/config"
 	"github.com/jensfriisnielsen/kidns/internal/scheduler"
 	"github.com/jensfriisnielsen/kidns/internal/state"
@@ -57,10 +59,12 @@ func main() {
 		err = runImport(args)
 	case "sync":
 		err = runSync(args)
+	case "passwd":
+		err = runPasswd(args)
 	case "version":
 		fmt.Println(version)
 	default:
-		fmt.Fprintf(os.Stderr, "unknown command %q (expected serve, export, import, sync or version)\n", cmd)
+		fmt.Fprintf(os.Stderr, "unknown command %q (expected serve, export, import, sync, passwd or version)\n", cmd)
 		os.Exit(2)
 	}
 	if err != nil {
@@ -280,4 +284,88 @@ func envOr(key, def string) string {
 		return v
 	}
 	return def
+}
+
+// runPasswd creates a user (if absent) and sets their local password. Local
+// passwords are the pre-OIDC / break-glass path; OIDC users never need one.
+// Doubles as user creation so a family member can be provisioned today.
+func runPasswd(args []string) error {
+	fs := flag.NewFlagSet("passwd", flag.ContinueOnError)
+	dbPath := fs.String("db", envOr("GLUE_DB_PATH", "kidns.db"), "path to the SQLite database file")
+	username := fs.String("username", "", "user to create or update (required)")
+	password := fs.String("password", "", "the password (prefer --password-stdin so it stays out of the shell history)")
+	passwordStdin := fs.Bool("password-stdin", false, "read the password from stdin")
+	role := fs.String("role", "", "role for a NEW user: admin or user (default user)")
+	profile := fs.String("profile", "", "default profile name for a NEW user")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if *username == "" {
+		return errors.New("--username is required")
+	}
+	pw := *password
+	if *passwordStdin {
+		b, err := io.ReadAll(os.Stdin)
+		if err != nil {
+			return fmt.Errorf("reading password from stdin: %w", err)
+		}
+		pw = strings.TrimRight(string(b), "\r\n")
+	}
+	if pw == "" {
+		return errors.New("a password is required (--password or --password-stdin)")
+	}
+	if *role != "" && *role != store.RoleAdmin && *role != store.RoleUser {
+		return fmt.Errorf("--role must be %q or %q", store.RoleAdmin, store.RoleUser)
+	}
+
+	st, err := store.Open(*dbPath)
+	if err != nil {
+		return fmt.Errorf("opening store: %w", err)
+	}
+	defer st.Close()
+
+	var profileID *int64
+	if *profile != "" {
+		profiles, err := st.ListProfiles()
+		if err != nil {
+			return err
+		}
+		for _, p := range profiles {
+			if p.Name == *profile {
+				id := p.ID
+				profileID = &id
+			}
+		}
+		if profileID == nil {
+			return fmt.Errorf("no profile named %q", *profile)
+		}
+	}
+
+	user, err := st.GetUserByUsername(*username)
+	switch {
+	case errors.Is(err, store.ErrNotFound):
+		user = &store.User{Username: *username, Role: store.RoleUser, ProfileID: profileID, PasswordHash: auth.HashPassword(pw)}
+		if *role != "" {
+			user.Role = *role
+		}
+		if err := st.CreateUser(user); err != nil {
+			return fmt.Errorf("creating user: %w", err)
+		}
+		fmt.Fprintf(os.Stderr, "created user %q (role %s)\n", user.Username, user.Role)
+	case err != nil:
+		return err
+	default:
+		user.PasswordHash = auth.HashPassword(pw)
+		if *role != "" {
+			user.Role = *role
+		}
+		if profileID != nil {
+			user.ProfileID = profileID
+		}
+		if err := st.UpdateUser(user); err != nil {
+			return fmt.Errorf("updating user: %w", err)
+		}
+		fmt.Fprintf(os.Stderr, "updated %q (role %s)\n", user.Username, user.Role)
+	}
+	return nil
 }

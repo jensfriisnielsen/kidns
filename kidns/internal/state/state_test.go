@@ -3,7 +3,6 @@ package state_test
 import (
 	"bytes"
 	"context"
-	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -187,14 +186,71 @@ func TestUnknownKeysAreRejected(t *testing.T) {
 	}
 }
 
-func TestImportRejectsUsers(t *testing.T) {
+func TestUsersAndOwnersRoundTrip(t *testing.T) {
 	st := openStore(t)
-	doc, err := state.Parse([]byte("version: 1\nsettings: {kill_switch: {active: false}}\nprofiles: []\ndevices: []\nusers:\n  - {username: lea, role: user}\n"))
+	doc, err := state.Parse([]byte(`version: 1
+settings: {kill_switch: {active: false}}
+blocklists: {ads: https://example.test/hosts}
+profiles:
+  - {name: kids, technitium_group: kids, blocklists: [ads]}
+devices:
+  - {name: Lea iPad, ip: "[IP_ADDRESS]", profile: kids, owner: lea}
+users:
+  - {username: lea, role: user, profile: kids}
+  - {username: parent, role: admin}
+`))
 	if err != nil {
 		t.Fatalf("parse: %v", err)
 	}
-	if err := state.Apply(st, doc); !errors.Is(err, state.ErrUnsupported) {
-		t.Fatalf("want ErrUnsupported, got %v", err)
+	if err := state.Apply(st, doc); err != nil {
+		t.Fatalf("apply: %v", err)
+	}
+
+	snap, err := state.Snapshot(st)
+	if err != nil {
+		t.Fatalf("snapshot: %v", err)
+	}
+	out, err := state.Render(snap)
+	if err != nil {
+		t.Fatalf("render: %v", err)
+	}
+	for _, want := range []string{"username: lea", "username: parent", "role: admin", "owner: lea"} {
+		if !strings.Contains(string(out), want) {
+			t.Fatalf("rendered document missing %q:\n%s", want, out)
+		}
+	}
+
+	// The rendered document round-trips to the same state.
+	again, err := state.Parse(out)
+	if err != nil {
+		t.Fatalf("reparse: %v", err)
+	}
+	if err := state.Apply(st, again); err != nil {
+		t.Fatalf("re-apply: %v", err)
+	}
+	snap2, err := state.Snapshot(st)
+	if err != nil {
+		t.Fatalf("snapshot 2: %v", err)
+	}
+	out2, err := state.Render(snap2)
+	if err != nil {
+		t.Fatalf("render 2: %v", err)
+	}
+	if !bytes.Equal(out, out2) {
+		t.Fatalf("user/owner round trip is not stable:\n%s\n---\n%s", out, out2)
+	}
+
+	// A device owner that does not exist is rejected.
+	if _, err := state.Parse([]byte(`version: 1
+settings: {kill_switch: {active: false}}
+profiles:
+  - {name: kids, technitium_group: kids}
+devices:
+  - {name: ghost, ip: "[IP_ADDRESS]", profile: kids, owner: nobody}
+users:
+  - {username: lea, role: user}
+`)); err == nil {
+		t.Fatalf("a device owned by an unknown user should not validate")
 	}
 }
 

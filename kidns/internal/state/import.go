@@ -2,7 +2,6 @@ package state
 
 import (
 	"errors"
-	"fmt"
 	"sort"
 	"strings"
 
@@ -10,7 +9,7 @@ import (
 )
 
 // ErrUnsupported is returned when a document carries data this build cannot yet
-// persist. Import fails rather than silently dropping it.
+// persist, so an import never silently drops it.
 var ErrUnsupported = errors.New("unsupported state document content")
 
 // Apply replaces the store's policy state with the document in a single
@@ -18,9 +17,6 @@ var ErrUnsupported = errors.New("unsupported state document content")
 func Apply(st *store.Store, d *Document) error {
 	if err := Validate(d); err != nil {
 		return err
-	}
-	if len(d.Users) > 0 {
-		return fmt.Errorf("%w: users are not persisted yet (the OIDC phase adds them) - remove the `users` section to import", ErrUnsupported)
 	}
 
 	ks := d.Settings.KillSwitch
@@ -66,6 +62,15 @@ func Apply(st *store.Store, d *Document) error {
 			IP:          dv.IP,
 			MAC:         dv.MAC,
 			ProfileName: dv.Profile,
+			Owner:       dv.Owner,
+		})
+	}
+
+	for _, u := range d.Users {
+		data.Users = append(data.Users, store.ImportUser{
+			Username:    u.Username,
+			Role:        u.Role,
+			ProfileName: u.Profile,
 		})
 	}
 

@@ -96,7 +96,7 @@ func (s *Server) routes() {
 	// HTML UI, on the same store/session as the API. Mounted at the root; the
 	// more specific /api/v1/... patterns above still win. A template error
 	// disables only the UI, never the API.
-	if ui, err := webui.New(s.st, s.sched, s.cfg.SharedPasswordHash, s.sessions); err != nil {
+	if ui, err := webui.New(s.st, s.tc, s.sched, s.cfg.SharedPasswordHash, s.sessions); err != nil {
 		log.Printf("api: web UI disabled: %v", err)
 	} else {
 		mux.Handle("/", ui)

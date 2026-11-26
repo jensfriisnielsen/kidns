@@ -31,13 +31,13 @@ type Config struct {
 	// Git-mirrored state (optional; disabled when GitStateDir is empty). When
 	// set, the service periodically renders the policy state to GitStateFile
 	// inside this working tree and commits+pushes it on change.
-	GitStateDir        string
-	GitStateFile       string
-	GitStateBranch     string
-	GitStateRemote     string
-	GitStateAuthorName string
+	GitStateDir         string
+	GitStateFile        string
+	GitStateBranch      string
+	GitStateRemote      string
+	GitStateAuthorName  string
 	GitStateAuthorEmail string
-	GitSyncInterval    time.Duration
+	GitSyncInterval     time.Duration
 
 	CredentialsFile string
 }

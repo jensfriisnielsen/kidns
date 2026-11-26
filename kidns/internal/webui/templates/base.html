@@ -14,8 +14,10 @@
     <a href="/" class="{{if eq .Nav "dashboard"}}active{{end}}">Overview</a>
     <a href="/profiles" class="{{if eq .Nav "profiles"}}active{{end}}">Profiles</a>
     <a href="/devices" class="{{if eq .Nav "devices"}}active{{end}}">Devices</a>
+    <a href="/users" class="{{if eq .Nav "users"}}active{{end}}">People</a>
     <a href="/activity" class="{{if eq .Nav "activity"}}active{{end}}">Activity</a>
   </nav>
+  {{if .User}}<span class="who">{{.User}}</span>{{end}}
   <form method="post" action="/logout"><button class="link" type="submit">Sign out</button></form>
 </header>
 <main>

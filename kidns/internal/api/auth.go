@@ -4,6 +4,7 @@ import (
 	"net/http"
 
 	"github.com/jensfriisnielsen/kidns/internal/auth"
+	"github.com/jensfriisnielsen/kidns/internal/store"
 )
 
 type loginRequest struct {
@@ -25,7 +26,7 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	token, err := s.sessions.Create()
+	token, err := s.sessions.Create(auth.BreakGlassUsername, store.RoleAdmin)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "could not create session")
 		return

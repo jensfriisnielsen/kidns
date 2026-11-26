@@ -97,14 +97,14 @@ func (d ListDef) MarshalYAML() (any, error) {
 
 // Profile is a named ruleset that devices are assigned to.
 type Profile struct {
-	Name            string   `yaml:"name"`
-	TechnitiumGroup string   `yaml:"technitium_group"`
-	Description     string   `yaml:"description,omitempty"`
-	IsUnrestricted  bool     `yaml:"is_unrestricted,omitempty"`
-	Blocklists      []string `yaml:"blocklists,omitempty"`
-	Allowlists      []string `yaml:"allowlists,omitempty"`
-	CustomBlocked   []string `yaml:"custom_blocked,omitempty"`
-	CustomAllowed   []string `yaml:"custom_allowed,omitempty"`
+	Name            string           `yaml:"name"`
+	TechnitiumGroup string           `yaml:"technitium_group"`
+	Description     string           `yaml:"description,omitempty"`
+	IsUnrestricted  bool             `yaml:"is_unrestricted,omitempty"`
+	Blocklists      []string         `yaml:"blocklists,omitempty"`
+	Allowlists      []string         `yaml:"allowlists,omitempty"`
+	CustomBlocked   []string         `yaml:"custom_blocked,omitempty"`
+	CustomAllowed   []string         `yaml:"custom_allowed,omitempty"`
 	Schedules       []ScheduleWindow `yaml:"schedules,omitempty"`
 }
 

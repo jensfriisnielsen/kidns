@@ -25,13 +25,13 @@ const defaultCommitMessage = "kidns: sync DNS policy state"
 // the service's environment supplies a deploy key or a stored token - kidns
 // never holds a git secret itself.
 type Committer struct {
-	Dir        string // git working tree (must already be a clone with a remote)
-	File       string // state file path, relative to Dir (default state.yaml)
-	Branch     string // branch to push to (default: whatever HEAD is on)
-	Remote     string // git remote name (default origin)
-	AuthorName string // commit identity (default: git's configured identity)
+	Dir         string // git working tree (must already be a clone with a remote)
+	File        string // state file path, relative to Dir (default state.yaml)
+	Branch      string // branch to push to (default: whatever HEAD is on)
+	Remote      string // git remote name (default origin)
+	AuthorName  string // commit identity (default: git's configured identity)
 	AuthorEmail string
-	Message    string // commit message (default defaultCommitMessage)
+	Message     string // commit message (default defaultCommitMessage)
 }
 
 // Commit ensures the working tree holds `content` and commits+pushes it when it

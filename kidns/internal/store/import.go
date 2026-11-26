@@ -29,6 +29,17 @@ type ImportDevice struct {
 	IP          string
 	MAC         string
 	ProfileName string
+	// Owner is a username (the document references users by name).
+	Owner string
+}
+
+// ImportUser is a user from the state document. PasswordHash/OIDCSubject are
+// internal and never come from the document (they are preserved separately, if
+// at all, by the caller).
+type ImportUser struct {
+	Username    string
+	Role        string
+	ProfileName string
 }
 
 // ImportData is a complete, self-contained snapshot used to rebuild the policy
@@ -39,6 +50,7 @@ type ImportData struct {
 	Allowlists []AllowlistEntry
 	Profiles   []ImportProfile
 	Devices    []ImportDevice
+	Users      []ImportUser
 }
 
 // ReplaceAll atomically swaps the entire policy state (lists, profiles,
@@ -59,6 +71,8 @@ func (s *Store) ReplaceAll(d ImportData) error {
 	for _, stmt := range []string{
 		`DELETE FROM profile_blocklists`,
 		`DELETE FROM profile_allowlists`,
+		`DELETE FROM user_source_ips`,
+		`DELETE FROM users`,
 		`DELETE FROM devices`,
 		`DELETE FROM blocklist_catalog`,
 		`DELETE FROM allowlist_catalog`,
@@ -165,14 +179,35 @@ func (s *Store) ReplaceAll(d ImportData) error {
 		}
 	}
 
+	for _, u := range d.Users {
+		var pid any
+		if u.ProfileName != "" {
+			id, ok := profileID[u.ProfileName]
+			if !ok {
+				return fmt.Errorf("user %q references unknown profile %q", u.Username, u.ProfileName)
+			}
+			pid = id
+		}
+		role := u.Role
+		if role == "" {
+			role = RoleUser
+		}
+		if _, err := tx.Exec(
+			`INSERT INTO users (username, role, profile_id, created_at, updated_at) VALUES (?, ?, ?, ?, ?)`,
+			u.Username, role, pid, now, now,
+		); err != nil {
+			return fmt.Errorf("inserting user %q: %w", u.Username, err)
+		}
+	}
+
 	for _, dv := range d.Devices {
 		pid, ok := profileID[dv.ProfileName]
 		if !ok {
 			return fmt.Errorf("device %q references unknown profile %q", dv.Name, dv.ProfileName)
 		}
 		if _, err := tx.Exec(
-			`INSERT INTO devices (name, ip, mac, profile_id, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)`,
-			dv.Name, dv.IP, dv.MAC, pid, now, now,
+			`INSERT INTO devices (name, ip, mac, profile_id, owner, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+			dv.Name, dv.IP, dv.MAC, pid, dv.Owner, now, now,
 		); err != nil {
 			return fmt.Errorf("inserting device %q: %w", dv.Name, err)
 		}

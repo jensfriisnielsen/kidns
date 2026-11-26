@@ -1,13 +1,13 @@
 {{define "content"}}
 <h1>Devices</h1>
-<p class="muted">A device is matched to a profile by the IP address it uses on your network.</p>
+<p class="muted">A device is matched to a profile by the IP address it uses on your network. A device that signs in can be added automatically.</p>
 <table>
-  <thead><tr><th>Device</th><th>IP</th><th>MAC</th><th>Profile</th></tr></thead>
+  <thead><tr><th>Device</th><th>IP</th><th>MAC</th><th>Profile</th><th>Belongs to</th></tr></thead>
   <tbody>
   {{range .Devices}}
-    <tr><td>{{.Name}}</td><td>{{.IP}}</td><td>{{if .MAC}}{{.MAC}}{{else}}<span class="muted">—</span>{{end}}</td><td>{{.Profile}}</td></tr>
+    <tr><td>{{.Name}}</td><td>{{.IP}}</td><td>{{if .MAC}}{{.MAC}}{{else}}<span class="muted">—</span>{{end}}</td><td>{{.Profile}}</td><td>{{if .Owner}}{{.Owner}}{{else}}<span class="muted">—</span>{{end}}</td></tr>
   {{else}}
-    <tr><td colspan="4" class="muted">No devices yet.</td></tr>
+    <tr><td colspan="5" class="muted">No devices yet.</td></tr>
   {{end}}
   </tbody>
 </table>

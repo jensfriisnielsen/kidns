@@ -13,10 +13,13 @@
   {{if .Error}}<div class="banner error">{{.Error}}</div>{{end}}
   <form method="post" action="/login">
     <input type="hidden" name="next" value="{{.Next}}">
+    <label for="username">Your name <span class="muted">(optional)</span></label>
+    <input id="username" name="username" type="text" autocomplete="username" value="{{.Username}}" placeholder="leave blank for the household password">
     <label for="password">Password</label>
     <input id="password" name="password" type="password" autocomplete="current-password" autofocus required>
     <button type="submit">Sign in</button>
   </form>
+  <p class="muted small">Signing in with your name links this device to your profile automatically.</p>
 </main>
 </body>
 </html>{{end}}

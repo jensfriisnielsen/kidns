@@ -159,23 +159,25 @@ func (s *Store) DeleteProfile(id int64) error {
 // ---------- Devices ----------
 
 type Device struct {
-	ID        int64     `json:"id"`
-	Name      string    `json:"name"`
-	IP        string    `json:"ip"`
-	MAC       string    `json:"mac"`
-	ProfileID int64     `json:"profile_id"`
+	ID        int64  `json:"id"`
+	Name      string `json:"name"`
+	IP        string `json:"ip"`
+	MAC       string `json:"mac"`
+	ProfileID int64  `json:"profile_id"`
+	// Owner is the username of the user this device belongs to ("" = unassigned).
+	Owner     string    `json:"owner,omitempty"`
 	CreatedAt time.Time `json:"created_at"`
 	UpdatedAt time.Time `json:"updated_at"`
 }
 
-const deviceColumns = "id, name, ip, mac, profile_id, created_at, updated_at"
+const deviceColumns = "id, name, ip, mac, profile_id, owner, created_at, updated_at"
 
 func scanDevice(row interface {
 	Scan(dest ...any) error
 }) (*Device, error) {
 	var d Device
 	var createdAt, updatedAt string
-	if err := row.Scan(&d.ID, &d.Name, &d.IP, &d.MAC, &d.ProfileID, &createdAt, &updatedAt); err != nil {
+	if err := row.Scan(&d.ID, &d.Name, &d.IP, &d.MAC, &d.ProfileID, &d.Owner, &createdAt, &updatedAt); err != nil {
 		return nil, err
 	}
 	var err error
@@ -191,8 +193,8 @@ func scanDevice(row interface {
 func (s *Store) CreateDevice(d *Device) error {
 	now := formatTime(time.Now())
 	res, err := s.db.Exec(
-		`INSERT INTO devices (name, ip, mac, profile_id, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)`,
-		d.Name, d.IP, d.MAC, d.ProfileID, now, now,
+		`INSERT INTO devices (name, ip, mac, profile_id, owner, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+		d.Name, d.IP, d.MAC, d.ProfileID, d.Owner, now, now,
 	)
 	if err != nil {
 		return err
@@ -246,8 +248,8 @@ func (s *Store) ListDevices() ([]Device, error) {
 func (s *Store) UpdateDevice(d *Device) error {
 	now := formatTime(time.Now())
 	_, err := s.db.Exec(
-		`UPDATE devices SET name = ?, ip = ?, mac = ?, profile_id = ?, updated_at = ? WHERE id = ?`,
-		d.Name, d.IP, d.MAC, d.ProfileID, now, d.ID,
+		`UPDATE devices SET name = ?, ip = ?, mac = ?, profile_id = ?, owner = ?, updated_at = ? WHERE id = ?`,
+		d.Name, d.IP, d.MAC, d.ProfileID, d.Owner, now, d.ID,
 	)
 	if err == nil {
 		d.UpdatedAt, _ = parseTime(now)

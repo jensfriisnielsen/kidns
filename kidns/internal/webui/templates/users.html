@@ -1,0 +1,22 @@
+{{define "content"}}
+<h1>People</h1>
+<p class="muted">Each person can own devices and have a default profile. Administrators manage roles; everyone else is a plain user.</p>
+<table>
+  <thead><tr><th>Person</th><th>Role</th><th>Default profile</th><th>Devices</th><th>Seen at</th></tr></thead>
+  <tbody>
+  {{range .Users}}
+    <tr>
+      <td><strong>{{.Username}}</strong></td>
+      <td>{{if eq .Role "admin"}}<span class="pill">admin</span>{{else}}user{{end}}</td>
+      <td>{{if .Profile}}{{.Profile}}{{else}}<span class="muted">—</span>{{end}}</td>
+      <td>{{.DeviceCount}}</td>
+      <td>
+        {{range .SourceIPs}}<span class="tag" title="last seen {{.LastSeen.Format "2006-01-02 15:04"}}">{{.IP}}</span>{{else}}<span class="muted">—</span>{{end}}
+      </td>
+    </tr>
+  {{else}}
+    <tr><td colspan="5" class="muted">No people yet. Sign-in provisioning and OIDC logins fill this in.</td></tr>
+  {{end}}
+  </tbody>
+</table>
+{{end}}

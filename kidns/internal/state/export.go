@@ -47,7 +47,6 @@ func Snapshot(st *store.Store) (*Document, error) {
 	doc := &Document{
 		Version:  SchemaVersion,
 		Settings: Settings{KillSwitch: KillSwitch{Active: ks.Active, EndsAt: ks.EndsAt, Reason: ks.Reason}},
-		Users:    []User{}, // users land with the OIDC phase; the key is emitted for shape stability.
 	}
 
 	if len(blocklists) > 0 {
@@ -107,8 +106,23 @@ func Snapshot(st *store.Store) (*Document, error) {
 			Name:    d.Name,
 			MAC:     d.MAC,
 			IP:      d.IP,
+			Owner:   d.Owner,
 			Profile: name,
 		})
+	}
+
+	// People. Source IPs are runtime-only (they churn with DHCP/mobile), so the
+	// document carries who someone is, not where they have been seen.
+	users, err := st.ListUsers()
+	if err != nil {
+		return nil, fmt.Errorf("listing users: %w", err)
+	}
+	for _, u := range users {
+		row := User{Username: u.Username, Role: u.Role}
+		if u.ProfileID != nil {
+			row.Profile = profileName[*u.ProfileID]
+		}
+		doc.Users = append(doc.Users, row)
 	}
 
 	return doc, nil

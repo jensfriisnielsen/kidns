@@ -1,6 +1,6 @@
-// Package auth holds the glue service's session and password primitives, shared
-// by the JSON API and the HTML UI so there is exactly one cookie and one
-// password check.
+// Package auth holds the glue service's session, identity and password
+// primitives, shared by the JSON API and the HTML UI so there is exactly one
+// cookie, one session table and one password check.
 package auth
 
 import (
@@ -17,21 +17,34 @@ import (
 const CookieName = "glue_session"
 
 // SessionTTL is deliberately long: this is a household tool reachable only over
-// the tailnet, and today there is one shared login (per-user OIDC lands later).
+// the tailnet.
 const SessionTTL = 30 * 24 * time.Hour
+
+// BreakGlassUsername is the identity behind the shared password. It exists so a
+// Keycloak outage cannot lock anyone out of their own DNS; it is always an
+// admin.
+const BreakGlassUsername = "admin"
+
+// Session is who a cookie belongs to.
+type Session struct {
+	Username string
+	Role     string
+	Expiry   time.Time
+}
 
 // SessionStore is an in-memory, process-local session table. Restarting the
 // service invalidates sessions, which is acceptable for a household tool.
 type SessionStore struct {
 	mu       sync.Mutex
-	sessions map[string]time.Time
+	sessions map[string]Session
 }
 
 func NewSessionStore() *SessionStore {
-	return &SessionStore{sessions: map[string]time.Time{}}
+	return &SessionStore{sessions: map[string]Session{}}
 }
 
-func (s *SessionStore) Create() (string, error) {
+// Create issues a session token for an authenticated identity.
+func (s *SessionStore) Create(username, role string) (string, error) {
 	buf := make([]byte, 32)
 	if _, err := rand.Read(buf); err != nil {
 		return "", err
@@ -40,45 +53,62 @@ func (s *SessionStore) Create() (string, error) {
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.sessions[token] = time.Now().Add(SessionTTL)
+	s.sessions[token] = Session{Username: username, Role: role, Expiry: time.Now().Add(SessionTTL)}
 	return token, nil
 }
 
-func (s *SessionStore) Valid(token string) bool {
+// Lookup returns the session a token identifies, if it is still valid.
+func (s *SessionStore) Lookup(token string) (Session, bool) {
 	if token == "" {
-		return false
+		return Session{}, false
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	expiry, ok := s.sessions[token]
+	sess, ok := s.sessions[token]
 	if !ok {
-		return false
+		return Session{}, false
 	}
-	if time.Now().After(expiry) {
+	if time.Now().After(sess.Expiry) {
 		delete(s.sessions, token)
-		return false
+		return Session{}, false
 	}
-	return true
+	return sess, true
 }
 
+// Valid reports whether a token currently identifies a session.
+func (s *SessionStore) Valid(token string) bool {
+	_, ok := s.Lookup(token)
+	return ok
+}
+
+// Revoke deletes a session immediately (sign out).
 func (s *SessionStore) Revoke(token string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	delete(s.sessions, token)
 }
 
-// VerifyPassword compares a submitted password against the configured hex sha256
-// hash in constant time.
+// IsAdmin reports whether a role may administer everything.
+func IsAdmin(role string) bool { return role == "admin" }
+
+// VerifyPassword compares a submitted password against a hex sha256 hash in
+// constant time. An empty hash never matches.
 //
-// Deliberately stdlib-only (no bcrypt/argon2 dependency): behind Tailscale/LAN,
-// for a single shared household password, a non-adaptive hash is an acceptable
-// tradeoff. Swap in golang.org/x/crypto/bcrypt later without changing callers.
+// Deliberately stdlib-only (no bcrypt/argon2 dependency): behind Tailscale, for
+// a household password, a non-adaptive hash is an acceptable tradeoff. Swap in
+// golang.org/x/crypto/bcrypt later without changing callers.
 func VerifyPassword(hash, password string) bool {
 	if hash == "" {
 		return false
 	}
 	sum := sha256.Sum256([]byte(password))
 	return subtle.ConstantTimeCompare([]byte(hex.EncodeToString(sum[:])), []byte(hash)) == 1
+}
+
+// HashPassword returns the hex sha256 of a password, for storing a local one.
+func HashPassword(password string) string {
+	sum := sha256.Sum256([]byte(password))
+	return hex.EncodeToString(sum[:])
 }
 
 // SetCookie issues the (HttpOnly, SameSite=Lax) session cookie.
