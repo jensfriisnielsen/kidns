@@ -31,9 +31,11 @@ See "First things to do on a real machine" below for what's left.
   - **Real-time alerts to ntfy** when a restricted device queries a blocked domain,
     deduplicated so you don't get the same alert twice (Technitium has no webhooks, so
     this polls its query log every ~15s).
-  - A **REST API** (phase 1) and, eventually, an embedded mobile-friendly web UI (phase 2
-    - not yet built; see `plan` in the originating conversation / repo history for the
-    intended htmx-based approach).
+  - A **REST API** and an embedded web UI (`internal/webui`, phase 2) - server-rendered
+    HTML with templates + a vendored htmx, so the tailnet-only host needs no outbound
+    access. Pages: overview (kill switch + per-profile state), profiles, devices and
+    activity; sign-in reuses the shared password and the same session cookie as the API.
+    Editing through the UI lands next; the API is complete for everything today.
 
 Policy is **DNS-only, best-effort** by design (no firewall-level anti-circumvention) and
 the OpenWrt router's DHCP configuration is **never touched automatically** - you manage
@@ -224,8 +226,9 @@ Still open:
   correctly surfaces "DNS application was not found" until installed, and the service
   degrades gracefully rather than crashing). Install the app on your real Pi and re-run
   the VM test, or just exercise `POST /api/v1/devices` by hand, to confirm the final piece.
-- The mobile web UI (phase 2) is not yet implemented - the API is complete and usable via
-  curl/any HTTP client in the meantime.
+- The web UI is read-only for now: it shows the kill switch, profiles, devices and
+  alerts, but creating/editing profiles, devices and schedules still goes through the
+  REST API. UI-driven editing is the next piece of the web work.
 - Password hashing for the shared login is a plain SHA-256 compare (stdlib-only, no
   external dependency to vendor-verify here) - fine behind Tailscale/LAN for a household
   tool, but swap in `golang.org/x/crypto/bcrypt` if you want slower, salted hashing.

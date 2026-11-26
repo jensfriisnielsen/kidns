@@ -1,0 +1,27 @@
+{{define "base"}}<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{{.Title}} · kidns</title>
+<link rel="stylesheet" href="/assets/style.css">
+<script src="/assets/htmx.min.js" defer></script>
+</head>
+<body>
+<header>
+  <a class="brand" href="/">kidns</a>
+  <nav>
+    <a href="/" class="{{if eq .Nav "dashboard"}}active{{end}}">Overview</a>
+    <a href="/profiles" class="{{if eq .Nav "profiles"}}active{{end}}">Profiles</a>
+    <a href="/devices" class="{{if eq .Nav "devices"}}active{{end}}">Devices</a>
+    <a href="/activity" class="{{if eq .Nav "activity"}}active{{end}}">Activity</a>
+  </nav>
+  <form method="post" action="/logout"><button class="link" type="submit">Sign out</button></form>
+</header>
+<main>
+{{if .Error}}<div class="banner error">{{.Error}}</div>{{end}}
+{{template "content" .}}
+</main>
+<footer>kidns — self-hosted DNS controls. Reachable on the tailnet only.</footer>
+</body>
+</html>{{end}}

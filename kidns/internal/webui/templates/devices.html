@@ -1,0 +1,14 @@
+{{define "content"}}
+<h1>Devices</h1>
+<p class="muted">A device is matched to a profile by the IP address it uses on your network.</p>
+<table>
+  <thead><tr><th>Device</th><th>IP</th><th>MAC</th><th>Profile</th></tr></thead>
+  <tbody>
+  {{range .Devices}}
+    <tr><td>{{.Name}}</td><td>{{.IP}}</td><td>{{if .MAC}}{{.MAC}}{{else}}<span class="muted">—</span>{{end}}</td><td>{{.Profile}}</td></tr>
+  {{else}}
+    <tr><td colspan="4" class="muted">No devices yet.</td></tr>
+  {{end}}
+  </tbody>
+</table>
+{{end}}

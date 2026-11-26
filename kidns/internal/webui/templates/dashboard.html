@@ -1,0 +1,32 @@
+{{define "content"}}
+<h1>Overview</h1>
+
+{{if .Kill.Active}}
+<div class="banner warn">Blocking is paused for everyone{{with .Kill.Reason}} — {{.}}{{end}}.</div>
+{{end}}
+
+<section class="cards">
+  <div class="card"><div class="num">{{len .Profiles}}</div><div class="label">profiles</div></div>
+  <div class="card"><div class="num">{{.DeviceCount}}</div><div class="label">devices</div></div>
+  <div class="card"><div class="num">{{.BlockedCount}}</div><div class="label">blocking now</div></div>
+</section>
+
+<h2>Profiles</h2>
+<table>
+  <thead><tr><th>Profile</th><th>Right now</th><th>Blocked by</th><th>Allowed by</th><th>Schedule</th><th>Devices</th></tr></thead>
+  <tbody>
+  {{range .Profiles}}
+    <tr>
+      <td><strong>{{.Name}}</strong>{{if .IsUnrestricted}} <span class="pill">unrestricted</span>{{end}}</td>
+      <td>{{if .Blocking}}<span class="pill on">blocking</span>{{else}}<span class="pill off">allowed</span>{{end}}</td>
+      <td>{{range .Blocklists}}<span class="tag">{{.}}</span>{{else}}<span class="muted">—</span>{{end}}{{range .CustomBlocked}}<span class="tag custom">{{.}}</span>{{end}}</td>
+      <td>{{range .Allowlists}}<span class="tag allow">{{.}}</span>{{else}}<span class="muted">—</span>{{end}}{{range .CustomAllowed}}<span class="tag allow custom">{{.}}</span>{{end}}</td>
+      <td>{{if .Schedule}}{{.Schedule}}{{else}}<span class="muted">always blocked</span>{{end}}</td>
+      <td>{{.DeviceCount}}</td>
+    </tr>
+  {{else}}
+    <tr><td colspan="6" class="muted">No profiles yet.</td></tr>
+  {{end}}
+  </tbody>
+</table>
+{{end}}

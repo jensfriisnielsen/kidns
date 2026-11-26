@@ -8,10 +8,12 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/jensfriisnielsen/kidns/internal/auth"
 	"github.com/jensfriisnielsen/kidns/internal/config"
 	"github.com/jensfriisnielsen/kidns/internal/scheduler"
 	"github.com/jensfriisnielsen/kidns/internal/store"
 	"github.com/jensfriisnielsen/kidns/internal/technitium"
+	"github.com/jensfriisnielsen/kidns/internal/webui"
 )
 
 type Server struct {
@@ -20,7 +22,7 @@ type Server struct {
 	sched *scheduler.Scheduler
 	cfg   *config.Config
 
-	sessions *sessionStore
+	sessions *auth.SessionStore
 	mux      *http.ServeMux
 }
 
@@ -30,7 +32,7 @@ func NewServer(st *store.Store, tc *technitium.Client, sched *scheduler.Schedule
 		tc:       tc,
 		sched:    sched,
 		cfg:      cfg,
-		sessions: newSessionStore(),
+		sessions: auth.NewSessionStore(),
 	}
 	s.routes()
 	return s
@@ -90,6 +92,15 @@ func (s *Server) routes() {
 
 	mux.Handle("GET /api/v1/activity", s.auth(http.HandlerFunc(s.getActivity)))
 	mux.Handle("GET /api/v1/activity/alerts", s.auth(http.HandlerFunc(s.getAlertHistory)))
+
+	// HTML UI, on the same store/session as the API. Mounted at the root; the
+	// more specific /api/v1/... patterns above still win. A template error
+	// disables only the UI, never the API.
+	if ui, err := webui.New(s.st, s.sched, s.cfg.SharedPasswordHash, s.sessions); err != nil {
+		log.Printf("api: web UI disabled: %v", err)
+	} else {
+		mux.Handle("/", ui)
+	}
 
 	s.mux = mux
 }

@@ -1,0 +1,20 @@
+{{define "content"}}
+<h1>Profiles</h1>
+<p class="muted">A profile is a ruleset. Allowlists always win over blocklists.</p>
+{{range .Profiles}}
+<section class="profile">
+  <h2>{{.Name}}{{if .IsUnrestricted}} <span class="pill">unrestricted</span>{{end}}
+    <span class="spacer"></span>
+    {{if .Blocking}}<span class="pill on">blocking</span>{{else}}<span class="pill off">allowed</span>{{end}}
+  </h2>
+  <dl>
+    <dt>Blocklists</dt><dd>{{range .Blocklists}}<span class="tag">{{.}}</span>{{else}}<span class="muted">none</span>{{end}}{{range .CustomBlocked}}<span class="tag custom">{{.}}</span>{{end}}</dd>
+    <dt>Allowlists</dt><dd>{{range .Allowlists}}<span class="tag allow">{{.}}</span>{{else}}<span class="muted">none</span>{{end}}{{range .CustomAllowed}}<span class="tag allow custom">{{.}}</span>{{end}}</dd>
+    <dt>Schedule</dt><dd>{{if .Schedule}}{{.Schedule}}{{else}}<span class="muted">always blocked (no allow windows)</span>{{end}}</dd>
+    <dt>Devices</dt><dd>{{.DeviceCount}}</dd>
+  </dl>
+</section>
+{{else}}
+<p class="muted">No profiles yet. Create them through the API for now — editing lands in the next phase.</p>
+{{end}}
+{{end}}
