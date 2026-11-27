@@ -1,13 +1,24 @@
 {{define "content"}}
 <h1>People</h1>
-<p class="muted">Each person can own devices and have a default profile. Administrators manage roles; everyone else is a plain user.</p>
+<p class="muted">Each person can own devices and have a default profile. Administrators set roles here; everyone else is a plain user.</p>
 <table>
   <thead><tr><th>Person</th><th>Role</th><th>Default profile</th><th>Devices</th><th>Seen at</th></tr></thead>
   <tbody>
   {{range .Users}}
     <tr>
       <td><strong>{{.Username}}</strong></td>
-      <td>{{if eq .Role "admin"}}<span class="pill">admin</span>{{else}}user{{end}}</td>
+      <td>
+        {{if $.CanEdit}}
+        <form method="post" action="/users/{{.ID}}/role" class="inline">
+          <input type="hidden" name="csrf" value="{{$.CSRF}}">
+          <select name="role">
+            <option value="user"{{if ne .Role "admin"}} selected{{end}}>user</option>
+            <option value="admin"{{if eq .Role "admin"}} selected{{end}}>admin</option>
+          </select>
+          <button type="submit">Save</button>
+        </form>
+        {{else}}{{if eq .Role "admin"}}<span class="pill">admin</span>{{else}}user{{end}}{{end}}
+      </td>
       <td>{{if .Profile}}{{.Profile}}{{else}}<span class="muted">—</span>{{end}}</td>
       <td>{{.DeviceCount}}</td>
       <td>

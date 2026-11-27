@@ -524,3 +524,128 @@ func TestDevicesPageHidesWriteControlsFromNonAdmins(t *testing.T) {
 		t.Fatalf("non-admin page should still list devices")
 	}
 }
+
+// ---------- role editing (people management) ----------
+
+// TestNewUserDefaultsToUserRole pins the default: a user created without an explicit
+// role is a plain user, never an admin.
+func TestNewUserDefaultsToUserRole(t *testing.T) {
+	f := newFixture(t)
+	u := &store.User{Username: "newbie"}
+	if err := f.st.CreateUser(u); err != nil {
+		t.Fatalf("create user: %v", err)
+	}
+	got, err := f.st.GetUserByUsername("newbie")
+	if err != nil {
+		t.Fatalf("reload user: %v", err)
+	}
+	if got.Role != store.RoleUser {
+		t.Fatalf("default role = %q, want %q", got.Role, store.RoleUser)
+	}
+}
+
+func TestAdminGrantsRoleThroughTheUI(t *testing.T) {
+	f := newFixture(t)
+	cookie, csrf := adminLogin(t, f)
+	if f.lea.Role != store.RoleUser {
+		t.Fatalf("fixture precondition: lea should start as user, got %q", f.lea.Role)
+	}
+
+	rec := postAs(f.ui, "/users/"+strconv.FormatInt(f.lea.ID, 10)+"/role",
+		url.Values{"csrf": {csrf}, "role": {store.RoleAdmin}}, cookie)
+	if rec.Code != http.StatusSeeOther || rec.Header().Get("Location") != "/users" {
+		t.Fatalf("grant role: code=%d location=%q, want 303 /users", rec.Code, rec.Header().Get("Location"))
+	}
+	got, err := f.st.GetUser(f.lea.ID)
+	if err != nil {
+		t.Fatalf("reload user: %v", err)
+	}
+	if got.Role != store.RoleAdmin {
+		t.Fatalf("role after grant = %q, want admin", got.Role)
+	}
+
+	// And back down again: demoting is symmetric.
+	rec = postAs(f.ui, "/users/"+strconv.FormatInt(f.lea.ID, 10)+"/role",
+		url.Values{"csrf": {csrf}, "role": {store.RoleUser}}, cookie)
+	if rec.Code != http.StatusSeeOther {
+		t.Fatalf("revoke role: code=%d, want 303", rec.Code)
+	}
+	if got, _ := f.st.GetUser(f.lea.ID); got.Role != store.RoleUser {
+		t.Fatalf("role after revoke = %q, want user", got.Role)
+	}
+}
+
+func TestNonAdminCannotGrantRoles(t *testing.T) {
+	f := newFixture(t)
+	cookie, csrf := userLogin(t, f) // lea is a plain user
+
+	rec := postAs(f.ui, "/users/"+strconv.FormatInt(f.lea.ID, 10)+"/role",
+		url.Values{"csrf": {csrf}, "role": {store.RoleAdmin}}, cookie)
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("non-admin grant: code=%d, want 403", rec.Code)
+	}
+	if !strings.Contains(rec.Body.String(), "administrator") {
+		t.Fatalf("non-admin page should explain the refusal")
+	}
+	if got, _ := f.st.GetUser(f.lea.ID); got.Role != store.RoleUser {
+		t.Fatalf("non-admin changed a role to %q", got.Role)
+	}
+}
+
+func TestRoleWriteRejectedWithoutCSRF(t *testing.T) {
+	f := newFixture(t)
+	cookie, _ := adminLogin(t, f)
+
+	for _, form := range []url.Values{
+		{"role": {store.RoleAdmin}},
+		{"csrf": {"not-the-token"}, "role": {store.RoleAdmin}},
+	} {
+		rec := postAs(f.ui, "/users/"+strconv.FormatInt(f.lea.ID, 10)+"/role", form, cookie)
+		if rec.Code != http.StatusForbidden {
+			t.Fatalf("missing/bad CSRF: code=%d, want 403", rec.Code)
+		}
+	}
+	if got, _ := f.st.GetUser(f.lea.ID); got.Role != store.RoleUser {
+		t.Fatalf("a CSRF-less write changed a role to %q", got.Role)
+	}
+}
+
+func TestUnknownRoleIsRejected(t *testing.T) {
+	f := newFixture(t)
+	cookie, csrf := adminLogin(t, f)
+
+	rec := postAs(f.ui, "/users/"+strconv.FormatInt(f.lea.ID, 10)+"/role",
+		url.Values{"csrf": {csrf}, "role": {"superuser"}}, cookie)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("unknown role: code=%d, want 400", rec.Code)
+	}
+	if !strings.Contains(rec.Body.String(), "Pick either") {
+		t.Fatalf("expected a 'Pick either' banner")
+	}
+	if got, _ := f.st.GetUser(f.lea.ID); got.Role != store.RoleUser {
+		t.Fatalf("unknown role wrote %q", got.Role)
+	}
+}
+
+func TestUsersPageHidesRoleControlFromNonAdmins(t *testing.T) {
+	f := newFixture(t)
+
+	adminCookie, _ := adminLogin(t, f)
+	body := getAs(f.ui, "/users", adminCookie).Body.String()
+	for _, want := range []string{`name="csrf"`, `name="role"`, "/users/"} {
+		if !strings.Contains(body, want) {
+			t.Fatalf("admin people page missing %q", want)
+		}
+	}
+
+	userCookie, _ := userLogin(t, f)
+	ubody := getAs(f.ui, "/users", userCookie).Body.String()
+	for _, unwanted := range []string{`name="csrf"`, `name="role"`} {
+		if strings.Contains(ubody, unwanted) {
+			t.Fatalf("non-admin people page leaked the role control: %q", unwanted)
+		}
+	}
+	if !strings.Contains(ubody, "lea") {
+		t.Fatalf("non-admin page should still list people")
+	}
+}

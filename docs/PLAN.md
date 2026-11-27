@@ -16,11 +16,12 @@ concrete next slices in order.
 | mon: glue UI served at `kidns.jaoa.dk` (Traefik file provider + firewall rule) | friis/mon `master` | PR #33 (`6ffe242`) |
 | people, roles, sign-in identity, source-IP tracking, `kidns passwd` | kidns `master` | `84490ee` |
 | OIDC single sign-on, group roles, first-login provisioning | kidns `master` | `a5a3fd0` |
-| **Devices editable in the web UI** (add / rename / change profile / set owner / delete; admin-only, per-session CSRF, immediate Technitium push) | `feat/devices-ui` (local, unpushed) | this branch |
+| **Devices editable in the web UI** (add / rename / change profile / set owner / delete; admin-only, per-session CSRF, immediate Technitium push) | kidns `master` | `611ddbc` |
+| **Roles editable in the People page** (admin-only select + Save, per-session CSRF; default role `user`; a change lands on the person's next sign-in) | `feat/users-roles-ui` (local, unpushed) | this branch |
 
-Everything above except the last row is on `master`. The devices-editing work sits on
-the local branch `feat/devices-ui` (unpushed), which also carries this plan document;
-jaoa pushes. The default scheduler tick moved 30s -> 1m there too.
+Everything above except the last row is on `master`. The role-editing work sits on the
+local branch `feat/users-roles-ui` (unpushed), which also carries this plan document;
+jaoa pushes.
 
 ### Merged but NOT yet switched on in production
 
@@ -41,15 +42,15 @@ against a fake identity provider (real discovery, RS256 verification, claim
 mapping, admin-by-group, no duplicate on re-login, rebinding refusal);
 `nix build .#kidns` builds and the binary runs.
 
-### Blocked on a human
+### Human gates still open
 
-1. **Keycloak is down.** `auth.ts.jaoa.dk` (host `pisistence`, `friis/infra`) is
-   not serving, so the OIDC client cannot be created yet. Everything else in the
-   sign-in work is exercisable today with local passwords (`kidns passwd`).
-2. **Secrets not added**: `OIDC_CLIENT_SECRET` is not in the `kidns-glue-env` sops
-   secret (deliberately skipped while Keycloak is down).
-3. **mon is still running the older kidns binary** until its flake input is bumped
-   (step 2 of the checklist), so the live `kidns.jaoa.dk` does not yet serve a UI.
+1. **Keycloak is back** (`auth.jaoa.dk`, host `pisistence`, `friis/infra`) and the
+   client is created (see Phase 3b). The realm is `jaoa`.
+2. **Secret added**: `OIDC_CLIENT_SECRET` is now in the `kidns-glue-env` sops secret
+   (friis/mon `master`, "Added client secret").
+3. **mon still runs the older kidns binary** until its flake input is bumped (step 2
+   of the checklist), so the live `kidns.jaoa.dk` does not yet serve a UI, and the
+   `mon.kidnsOIDC` wiring (Phase 3b) needs a NixOS activation to take effect.
 
 ## Resume checklist (do these in order)
 
@@ -66,30 +67,32 @@ cd ~/git/kidns/kidns && go build ./... && go vet ./... && go test -count=1 ./...
 #      nix flake lock --update-input kidns
 #    (hosts/mon/** changes need a NixOS activation, not just the CI rsync)
 
-# 3. create the Keycloak client once auth.ts.jaoa.dk is back (see below),
-#    add OIDC_CLIENT_SECRET, then wire GLUE_OIDC_* in hosts/mon/kidns.nix
+# 3. merge the mon.kidnsOIDC PR (Phase 3b) and deploy; the secret is already set
 ```
 
 ## Phase 3b — finish SSO on mon
 
-Keycloak client (realm `jaoa`), e.g. client id `kidns`:
+Keycloak client (realm `jaoa`) — **created**, client id `kidns.jaoa.dk`:
 
 - confidential (public client **off**), standard flow **on**, direct access grants **off**
 - valid redirect URI: `https://kidns.jaoa.dk/auth/callback`
 - web origin: `https://kidns.jaoa.dk`
-- **Group Membership mapper** so a `groups` claim lands in the ID token
-  (without it nobody can ever be an OIDC admin)
-- a group whose members become admins, e.g. `kidns-admin`
+- **no Group Membership mapper** (deliberate): roles are managed in the People page
+  instead, so `GLUE_OIDC_ADMIN_GROUP` is left empty and every SSO user provisions as
+  `user`. Add the mapper + a `kidns-admin` group only if you want the IdP to drive
+  admin too.
+- issuer is `https://auth.jaoa.dk/realms/jaoa` (the new canonical host; the old
+  `auth.ts.jaoa.dk` still serves the same realm).
 
 Then:
 
-1. add `OIDC_CLIENT_SECRET=<value>` to the **existing** `kidns-glue-env` secret
-   (`./scripts/sops-edit.sh` in friis/mon) - same file, so no new sops key and no
-   activation risk;
+1. ~~add `OIDC_CLIENT_SECRET=<value>` to the **existing** `kidns-glue-env` secret~~
+   **DONE** (friis/mon `master`);
 2. add the env in `hosts/mon/kidns.nix`, gated on an `enable` flag exactly like
-   `mon.kidnsStateSync` (ship inert so a merge can never break activation):
-   `GLUE_OIDC_ISSUER`, `GLUE_OIDC_CLIENT_ID`, `GLUE_OIDC_REDIRECT_URL`,
-   `GLUE_OIDC_ADMIN_GROUP`, `GLUE_OIDC_DEFAULT_PROFILE`;
+   `mon.kidnsStateSync` (ship inert so a merge can never break activation). **DONE**
+   as the `mon.kidnsOIDC` option group (defaults: issuer `https://auth.jaoa.dk/realms/jaoa`,
+   client id `kidns.jaoa.dk`, redirect `https://kidns.jaoa.dk/auth/callback`, empty
+   admin group / default profile) — delivered as a fork PR to friis/mon;
 3. verify with `nix eval --json '.#nixosConfigurations.mon.config.systemd.services.kidns-glue.environment'`
    in both the disabled and enabled states (synthetic extra module), as done for
    `gitState`.
@@ -103,21 +106,29 @@ break-glass (recommended - yes).
 The UI is read-only today; the API already supports all of it. Slice in this order,
 each independently deployable:
 
-1. ~~**Devices**~~ **DONE** on `feat/devices-ui`: an "Add device" form and per-row
+1. ~~**Devices**~~ **DONE** (merged, `611ddbc`): an "Add device" form and per-row
    inline editing (a profile select+Save, plus rename/IP/MAC/owner/delete behind an
    "Edit" disclosure). Admin-only, with a per-session CSRF token on every mutating
    form; a successful POST 303s back to `/devices`, a rejected one re-renders with an
    inline banner and the values you typed. Writes push to Technitium immediately
    (device mapping + `ApplyNow`); the background tick is the safety net.
-2. **Profiles**: create/edit name/description/unrestricted, tick which named
+2. ~~**Roles**~~ **DONE** on `feat/users-roles-ui`: a role select + Save per row on the
+   People page (`POST /users/{id}/role`), admin-only and CSRF-protected. New users
+   default to `user`; only an admin can grant `admin`. This is the primary way roles
+   are managed now that the Keycloak client ships without a groups mapper - the OIDC
+   group path still works if a `groups` claim is present, but it only decides the role
+   at first provisioning (an existing user's role is never recomputed on later logins,
+   so a UI change sticks). The admin/CSRF gates now render a shared `forbidden` page
+   instead of the devices page.
+3. **Profiles**: create/edit name/description/unrestricted, tick which named
    blocklists and allowlists apply, edit custom allow/block domains.
-3. **Schedules**: a weekly grid editor (day x window). The store only keeps
+4. **Schedules**: a weekly grid editor (day x window). The store only keeps
    per-day `start_time`/`end_time` rows and rejects `start >= end`, so **overnight
    windows (e.g. 21:00-06:00) are not representable** - either split them across
    two rows at write time or relax the rule; decide before building the editor.
-4. **Kill switch + temporary overrides** ("pause for 1 hour") - highest-value
+5. **Kill switch + temporary overrides** ("pause for 1 hour") - highest-value
    household feature and a small form.
-5. **Mobile polish**: the tables are the weak point; consider card layout under
+6. **Mobile polish**: the tables are the weak point; consider card layout under
    ~640px.
 
 Keep forms plain POST + redirect (a successful POST should redirect, so refresh

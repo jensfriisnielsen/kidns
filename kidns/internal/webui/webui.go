@@ -37,7 +37,7 @@ var files embed.FS
 // contentPages are the pages that render inside the base layout; each gets its
 // own parsed template set (base + that page) so every one can define `content`
 // without colliding with the others.
-var contentPages = []string{"dashboard", "profiles", "devices", "users", "activity", "notfound"}
+var contentPages = []string{"dashboard", "profiles", "devices", "users", "activity", "notfound", "forbidden"}
 
 // oidcStateCookieName carries the anti-CSRF state between /auth/login and the
 // provider's callback.
@@ -124,6 +124,7 @@ func (u *UI) routes() {
 	mux.Handle("POST /devices/{id}/profile", u.requireAdmin(u.requireCSRF(u.deviceProfile)))
 	mux.Handle("POST /devices/{id}/delete", u.requireAdmin(u.requireCSRF(u.deviceDelete)))
 	mux.Handle("GET /users", u.requireAuth(u.usersPage))
+	mux.Handle("POST /users/{id}/role", u.requireAdmin(u.requireCSRF(u.userRole)))
 	mux.Handle("GET /activity", u.requireAuth(u.activityPage))
 	mux.HandleFunc("/", u.notFound)
 	u.mux = mux
@@ -161,7 +162,7 @@ func (u *UI) requireAuth(next http.HandlerFunc) http.Handler {
 func (u *UI) requireAdmin(next http.HandlerFunc) http.Handler {
 	return u.requireAuth(func(w http.ResponseWriter, r *http.Request) {
 		if !auth.IsAdmin(sessionFrom(r).Role) {
-			u.renderDevices(w, r, http.StatusForbidden, page{Error: "You need an administrator account to change devices."})
+			u.forbidden(w, r, "You need an administrator account to make changes.")
 			return
 		}
 		next(w, r)
@@ -173,11 +174,17 @@ func (u *UI) requireAdmin(next http.HandlerFunc) http.Handler {
 func (u *UI) requireCSRF(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if err := r.ParseForm(); err != nil || !u.validCSRF(r) {
-			u.renderDevices(w, r, http.StatusForbidden, page{Error: "That form could not be verified. Reload the page and try again."})
+			u.forbidden(w, r, "That form could not be verified. Reload the page and try again.")
 			return
 		}
 		next(w, r)
 	}
+}
+
+// forbidden renders the shared "not allowed" page used by the admin and CSRF gates.
+// It is page-agnostic: both the device and the people write routes funnel through it.
+func (u *UI) forbidden(w http.ResponseWriter, r *http.Request, msg string) {
+	u.render(w, r, http.StatusForbidden, "forbidden", page{Title: "Not allowed", Error: msg})
 }
 
 func (u *UI) validCSRF(r *http.Request) bool {
@@ -781,6 +788,13 @@ func (u *UI) clearDeviceMapping(ctx context.Context, ip string) {
 }
 
 func (u *UI) usersPage(w http.ResponseWriter, r *http.Request) {
+	u.renderUsers(w, r, http.StatusOK, page{})
+}
+
+// renderUsers loads the people, their profiles and their seen-from addresses, then
+// renders the page. The role write handler calls it again (with an Error) on a rejected
+// submission so the page stays consistent instead of losing the action silently.
+func (u *UI) renderUsers(w http.ResponseWriter, r *http.Request, status int, p page) {
 	users, err := u.st.ListUsers()
 	if err != nil {
 		u.fail(w, r, err)
@@ -809,7 +823,7 @@ func (u *UI) usersPage(w http.ResponseWriter, r *http.Request) {
 
 	rows := make([]userRow, 0, len(users))
 	for _, uu := range users {
-		row := userRow{Username: uu.Username, Role: uu.Role, DeviceCount: deviceCount[uu.Username]}
+		row := userRow{ID: uu.ID, Username: uu.Username, Role: uu.Role, DeviceCount: deviceCount[uu.Username]}
 		if uu.ProfileID != nil {
 			row.Profile = profileName[*uu.ProfileID]
 		}
@@ -823,7 +837,41 @@ func (u *UI) usersPage(w http.ResponseWriter, r *http.Request) {
 		}
 		rows = append(rows, row)
 	}
-	u.render(w, r, http.StatusOK, "users", page{Title: "Users", Nav: "users", Users: rows})
+	p.Users = rows
+	if p.Title == "" {
+		p.Title = "People"
+	}
+	p.Nav = "users"
+	u.render(w, r, status, "users", p)
+}
+
+// userRole is the admin-only "set this person's role" action. Only the two known roles
+// are accepted; the store re-validates before writing. A role change lands on the
+// person's NEXT sign-in, because the role is copied into their session at login.
+func (u *UI) userRole(w http.ResponseWriter, r *http.Request) {
+	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	if err != nil {
+		u.renderUsers(w, r, http.StatusBadRequest, page{Error: "Unknown person."})
+		return
+	}
+	if _, err := u.st.GetUser(id); errors.Is(err, store.ErrNotFound) {
+		u.renderUsers(w, r, http.StatusNotFound, page{Error: "That person no longer exists."})
+		return
+	} else if err != nil {
+		u.fail(w, r, err)
+		return
+	}
+
+	role := strings.TrimSpace(r.PostFormValue("role"))
+	if role != store.RoleAdmin && role != store.RoleUser {
+		u.renderUsers(w, r, http.StatusBadRequest, page{Error: "Pick either 'user' or 'admin'."})
+		return
+	}
+	if err := u.st.SetUserRole(id, role); err != nil {
+		u.fail(w, r, err)
+		return
+	}
+	http.Redirect(w, r, "/users", http.StatusSeeOther)
 }
 
 func (u *UI) activityPage(w http.ResponseWriter, r *http.Request) {
@@ -908,6 +956,7 @@ type deviceRow struct {
 }
 
 type userRow struct {
+	ID          int64
 	Username    string
 	Role        string
 	Profile     string

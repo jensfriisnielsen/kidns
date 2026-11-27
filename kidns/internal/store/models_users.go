@@ -153,6 +153,18 @@ func (s *Store) SetUserOIDCSubject(id int64, subject string) error {
 	return err
 }
 
+// SetUserRole changes a user's role. Only the two known roles are accepted, so a
+// bad form value can never write an arbitrary string into the column. Changing a
+// role does not touch any live session (roles are copied into the session at
+// login), so the affected person picks up the new role on their next sign-in.
+func (s *Store) SetUserRole(id int64, role string) error {
+	if role != RoleAdmin && role != RoleUser {
+		return fmt.Errorf("store: unknown role %q", role)
+	}
+	_, err := s.db.Exec(`UPDATE users SET role = ?, updated_at = ? WHERE id = ?`, role, formatTime(time.Now()), id)
+	return err
+}
+
 // ---------- Source IP tracking ----------
 
 // SourceIP is one address a user has been seen at.
