@@ -1,0 +1,83 @@
+package config
+
+import (
+	"os"
+	"path/filepath"
+	"testing"
+)
+
+// baseEnv sets the values Load requires, and clears the OIDC-secret knobs so each
+// case is deterministic regardless of the surrounding environment.
+func baseEnv(t *testing.T) {
+	t.Helper()
+	t.Setenv("TECHNITIUM_API_TOKEN", "tok")
+	t.Setenv("GLUE_SHARED_PASSWORD_HASH", "hash")
+	t.Setenv("GLUE_NTFY_URL", "https://ntfy.example")
+	t.Setenv("GLUE_NTFY_TOPIC", "kidns")
+	t.Setenv("OIDC_CLIENT_SECRET", "")
+	t.Setenv("GLUE_OIDC_CLIENT_SECRET", "")
+	t.Setenv("GLUE_OIDC_CLIENT_SECRET_PATH", "")
+}
+
+func writeFile(t *testing.T, path, body string) {
+	t.Helper()
+	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+		t.Fatalf("write %s: %v", path, err)
+	}
+}
+
+func TestOIDCSecretFromCredentialsFile(t *testing.T) {
+	baseEnv(t)
+	creds := filepath.Join(t.TempDir(), "creds.env")
+	writeFile(t, creds, "OIDC_CLIENT_SECRET=from-file\n")
+
+	cfg, err := Load([]string{"--credentials-file", creds})
+	if err != nil {
+		t.Fatalf("load: %v", err)
+	}
+	if cfg.OIDCClientSecret != "from-file" {
+		t.Fatalf("secret = %q, want from-file", cfg.OIDCClientSecret)
+	}
+}
+
+func TestOIDCSecretLiteralEnvBeatsCredentialsFile(t *testing.T) {
+	baseEnv(t)
+	creds := filepath.Join(t.TempDir(), "creds.env")
+	writeFile(t, creds, "OIDC_CLIENT_SECRET=from-file\n")
+	t.Setenv("GLUE_OIDC_CLIENT_SECRET", "from-env")
+
+	cfg, err := Load([]string{"--credentials-file", creds})
+	if err != nil {
+		t.Fatalf("load: %v", err)
+	}
+	if cfg.OIDCClientSecret != "from-env" {
+		t.Fatalf("secret = %q, want from-env", cfg.OIDCClientSecret)
+	}
+}
+
+// The file form is the production path (it keeps the secret out of the process
+// environment), so it wins over the literal env var.
+func TestOIDCSecretPathBeatsLiteralEnv(t *testing.T) {
+	baseEnv(t)
+	secret := filepath.Join(t.TempDir(), "secret")
+	writeFile(t, secret, "from-path\n")
+	t.Setenv("GLUE_OIDC_CLIENT_SECRET", "from-env")
+	t.Setenv("GLUE_OIDC_CLIENT_SECRET_PATH", secret)
+
+	cfg, err := Load(nil)
+	if err != nil {
+		t.Fatalf("load: %v", err)
+	}
+	if cfg.OIDCClientSecret != "from-path" {
+		t.Fatalf("secret = %q, want from-path (trailing newline trimmed)", cfg.OIDCClientSecret)
+	}
+}
+
+func TestOIDCSecretPathUnreadableIsFatal(t *testing.T) {
+	baseEnv(t)
+	t.Setenv("GLUE_OIDC_CLIENT_SECRET_PATH", filepath.Join(t.TempDir(), "does-not-exist"))
+
+	if _, err := Load(nil); err == nil {
+		t.Fatal("expected an error for an unreadable GLUE_OIDC_CLIENT_SECRET_PATH")
+	}
+}

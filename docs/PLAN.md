@@ -88,11 +88,15 @@ Then:
 
 1. ~~add `OIDC_CLIENT_SECRET=<value>` to the **existing** `kidns-glue-env` secret~~
    **DONE** (friis/mon `master`);
-2. add the env in `hosts/mon/kidns.nix`, gated on an `enable` flag exactly like
-   `mon.kidnsStateSync` (ship inert so a merge can never break activation). **DONE**
-   as the `mon.kidnsOIDC` option group (defaults: issuer `https://auth.jaoa.dk/realms/jaoa`,
-   client id `kidns.jaoa.dk`, redirect `https://kidns.jaoa.dk/auth/callback`, empty
-   admin group / default profile) — delivered as a fork PR to friis/mon;
+2. wire it in `hosts/mon/kidns.nix`. **DONE, module side**: `services.kidns-glue.oidc` is
+   now a modeled option group in `nixos/modules/glue.nix` - `enable`, `issuer`, `clientId`,
+   `redirectUrl`, `adminGroup`, `defaultProfile`, and the secret as either `clientSecret`
+   (literal env `GLUE_OIDC_CLIENT_SECRET`) or `clientSecretFile` (a file, handed over via
+   systemd LoadCredential, surfaced as `GLUE_OIDC_CLIENT_SECRET_PATH`; preferred, e.g. a
+   sops secret). mon keeps only a thin host gate (`mon.kidnsOIDC.enable`) and sets the
+   values on `services.kidns-glue.oidc`. **Ordering caveat**: mon can only reference these
+   options after its kidns flake input is bumped to a rev that has them, so the mon change
+   follows the kidns push + flake bump.
 3. verify with `nix eval --json '.#nixosConfigurations.mon.config.systemd.services.kidns-glue.environment'`
    in both the disabled and enabled states (synthetic extra module), as done for
    `gitState`.

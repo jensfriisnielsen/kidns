@@ -150,6 +150,21 @@ func Load(args []string) (*Config, error) {
 		}
 	}
 
+	// The OIDC client secret, most-explicit last. The legacy env/credentials paths
+	// above stay for compatibility; the two GLUE_OIDC_* knobs win over them, and
+	// the PATH form (a file) wins over the literal. The file form keeps the secret
+	// out of the process environment entirely, which is why it takes precedence.
+	if v := os.Getenv("GLUE_OIDC_CLIENT_SECRET"); v != "" {
+		cfg.OIDCClientSecret = v
+	}
+	if p := os.Getenv("GLUE_OIDC_CLIENT_SECRET_PATH"); p != "" {
+		b, err := os.ReadFile(p)
+		if err != nil {
+			return nil, fmt.Errorf("reading GLUE_OIDC_CLIENT_SECRET_PATH %q: %w", p, err)
+		}
+		cfg.OIDCClientSecret = strings.TrimSpace(string(b))
+	}
+
 	if cfg.TechnitiumAPIToken == "" {
 		return nil, fmt.Errorf("no Technitium API token configured (set TECHNITIUM_API_TOKEN or put it in --credentials-file)")
 	}

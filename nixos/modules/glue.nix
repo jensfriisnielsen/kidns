@@ -2,6 +2,11 @@
 with lib;
 let
   cfg = config.services.kidns-glue;
+
+  # systemd materialises LoadCredential files here for a system unit. The OIDC
+  # client-secret file (if configured) is handed over this way, so it can stay
+  # root-only on disk while the DynamicUser still reads it.
+  credentialsDir = "/run/credentials/kidns-glue.service";
 in
 {
   options.services.kidns-glue = {
@@ -141,9 +146,79 @@ in
       default = { };
       description = "Extra environment variables passed to the glue service - escape hatch for options not yet modeled here.";
     };
+
+    oidc = {
+      enable = mkEnableOption "OpenID Connect single sign-on for the web UI";
+
+      issuer = mkOption {
+        type = types.str;
+        default = "";
+        description = "OIDC issuer URL (no trailing slash). Required when `enable` is true.";
+        example = "https://auth.example.com/realms/household";
+      };
+
+      clientId = mkOption {
+        type = types.str;
+        default = "";
+        description = "OIDC client id. Required when `enable` is true.";
+      };
+
+      redirectUrl = mkOption {
+        type = types.str;
+        default = "";
+        description = "Redirect URI registered on the client. Required when `enable` is true.";
+        example = "https://kidns.example.com/auth/callback";
+      };
+
+      adminGroup = mkOption {
+        type = types.str;
+        default = "";
+        description = ''
+          IdP group whose members become admins. Empty (the default) means nobody
+          is an admin via OIDC; roles are then set in the web UI. Only meaningful
+          if the client emits a `groups` claim.
+        '';
+      };
+
+      defaultProfile = mkOption {
+        type = types.str;
+        default = "";
+        description = "Profile given to people created on their first OIDC login (empty = none).";
+      };
+
+      clientSecret = mkOption {
+        type = types.str;
+        default = "";
+        description = ''
+          The client secret, passed literally in the unit environment as
+          `GLUE_OIDC_CLIENT_SECRET`. Prefer `clientSecretFile`: a literal here is
+          readable by anything that can read the unit's environment.
+        '';
+      };
+
+      clientSecretFile = mkOption {
+        type = types.nullOr types.path;
+        default = null;
+        description = ''
+          Path to a file holding ONLY the client secret (trailing whitespace is
+          trimmed). The module hands it to the service via systemd LoadCredential
+          and sets `GLUE_OIDC_CLIENT_SECRET_PATH` to that credential, so the file
+          can stay root-only (e.g. a sops secret) without the DynamicUser needing
+          direct read access. Takes precedence over `clientSecret`.
+        '';
+        example = "/run/secrets/kidns-oidc-client-secret";
+      };
+    };
   };
 
   config = mkIf cfg.enable {
+    assertions = [
+      {
+        assertion = !cfg.oidc.enable || (cfg.oidc.issuer != "" && cfg.oidc.clientId != "" && cfg.oidc.redirectUrl != "");
+        message = "services.kidns-glue.oidc: issuer, clientId and redirectUrl are all required when OIDC is enabled.";
+      }
+    ];
+
     systemd.services.kidns-glue = {
       description = "kidns glue service (scheduler, alerter, REST API + mobile UI)";
       wantedBy = [ "multi-user.target" ];
@@ -173,7 +248,18 @@ in
           GLUE_GIT_STATE_AUTHOR_NAME = cfg.gitState.authorName;
           GLUE_GIT_STATE_AUTHOR_EMAIL = cfg.gitState.authorEmail;
           GLUE_GIT_STATE_INTERVAL = cfg.gitState.interval;
-        } // optionalAttrs cfg.gitState.enable cfg.gitState.extraEnvironment;
+        } // optionalAttrs cfg.gitState.enable cfg.gitState.extraEnvironment
+        // optionalAttrs cfg.oidc.enable (
+          {
+            GLUE_OIDC_ISSUER = cfg.oidc.issuer;
+            GLUE_OIDC_CLIENT_ID = cfg.oidc.clientId;
+            GLUE_OIDC_REDIRECT_URL = cfg.oidc.redirectUrl;
+          }
+          // optionalAttrs (cfg.oidc.adminGroup != "") { GLUE_OIDC_ADMIN_GROUP = cfg.oidc.adminGroup; }
+          // optionalAttrs (cfg.oidc.defaultProfile != "") { GLUE_OIDC_DEFAULT_PROFILE = cfg.oidc.defaultProfile; }
+          // optionalAttrs (cfg.oidc.clientSecret != "") { GLUE_OIDC_CLIENT_SECRET = cfg.oidc.clientSecret; }
+          // optionalAttrs (cfg.oidc.clientSecretFile != null) { GLUE_OIDC_CLIENT_SECRET_PATH = "${credentialsDir}/oidc-client-secret"; }
+        );
 
       serviceConfig = {
         # systemd only expands a bare $VAR when it's the whole argument; concatenated with
@@ -183,7 +269,9 @@ in
         ExecStart = "${cfg.package}/bin/kidns serve --db \${STATE_DIRECTORY}/kidns.db --credentials-file \${CREDENTIALS_DIRECTORY}/secrets";
         DynamicUser = true;
         StateDirectory = cfg.stateDirectory;
-        LoadCredential = [ "secrets:${cfg.secretsFile}" ];
+        LoadCredential = [ "secrets:${cfg.secretsFile}" ]
+          ++ optional (cfg.oidc.enable && cfg.oidc.clientSecretFile != null)
+               "oidc-client-secret:${toString cfg.oidc.clientSecretFile}";
         Restart = "always";
         RestartSec = "5s";
 
