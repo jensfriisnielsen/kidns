@@ -1,8 +1,8 @@
 # kidns — remaining work (continuation plan)
 
-Written 2026-11-26 as a hand-off. Read this first when resuming; it says what is
-already merged, what is sitting locally, what is blocked on a human, and the
-concrete next slices in order.
+Written 2026-11-26 as a hand-off; last updated 2026-11-28. Read this first when
+resuming; it says what is already merged, what is sitting locally, what is blocked on a
+human, and the concrete next slices in order.
 
 ## Where things stand
 
@@ -17,16 +17,17 @@ concrete next slices in order.
 | people, roles, sign-in identity, source-IP tracking, `kidns passwd` | kidns `master` | `84490ee` |
 | OIDC single sign-on, group roles, first-login provisioning | kidns `master` | `a5a3fd0` |
 | **Devices editable in the web UI** (add / rename / change profile / set owner / delete; admin-only, per-session CSRF, immediate Technitium push) | kidns `master` | `611ddbc` |
-| **Roles editable in the People page** (admin-only select + Save, per-session CSRF; default role `user`; a change lands on the person's next sign-in) | `feat/users-roles-ui` (local, unpushed) | this branch |
+| **Roles editable in the People page** (admin-only select + Save, per-session CSRF; default role `user`; a change lands on the person's next sign-in) | kidns `master` | `1accf46` |
+| **Modeled OIDC options** (`services.kidns-glue.oidc.*`, incl. `clientSecret` / `clientSecretFile` -> `GLUE_OIDC_CLIENT_SECRET` / `_PATH`) | kidns `master` | `272469a` |
+| mon: OIDC wired via the modeled options (thin `mon.kidnsOIDC.enable` gate + values; kidns input bumped) | friis/mon `master` | PR #38 (`07cbc7f`) |
 
-Everything above except the last row is on `master`. The role-editing work sits on the
-local branch `feat/users-roles-ui` (unpushed), which also carries this plan document;
-jaoa pushes.
+Everything above is on `master`; nothing is sitting locally.
 
 ### Merged but NOT yet switched on in production
 
-The OIDC code is merged, but no client exists and no secret is set, so the live
-service still signs people in with local passwords.
+Everything for SSO is in place - the OIDC code, the Keycloak client, the secret and
+mon's wiring - but `mon.kidnsOIDC.enable` is still `false`, so the live service signs
+people in with local passwords. Switching it on is Phase 3b's last step.
 
 - `84490ee` — people/roles/sign-in identity/source-IP tracking: `users` table,
   sessions carry who is signed in, login records the source address (our networks
@@ -44,13 +45,14 @@ mapping, admin-by-group, no duplicate on re-login, rebinding refusal);
 
 ### Human gates still open
 
-1. **Keycloak is back** (`auth.jaoa.dk`, host `pisistence`, `friis/infra`) and the
-   client is created (see Phase 3b). The realm is `jaoa`.
-2. **Secret added**: `OIDC_CLIENT_SECRET` is now in the `kidns-glue-env` sops secret
-   (friis/mon `master`, "Added client secret").
-3. **mon still runs the older kidns binary** until its flake input is bumped (step 2
-   of the checklist), so the live `kidns.jaoa.dk` does not yet serve a UI, and the
-   `mon.kidnsOIDC` wiring (Phase 3b) needs a NixOS activation to take effect.
+1. **Switch SSO on and deploy**: set `mon.kidnsOIDC.enable = true;` and activate mon
+   (a NixOS activation - the hourly `system.autoUpgrade` or a manual `nixos-rebuild
+   switch`). PR #38 also bumped mon's kidns input, so the same activation deploys the
+   newer binary (with the UI and the modeled options). Until then `kidns.jaoa.dk` still
+   signs people in with local passwords.
+2. **Decide** the default profile for new SSO users
+   (`services.kidns-glue.oidc.defaultProfile`) and keep the shared password as
+   break-glass (recommended - yes).
 
 ## Resume checklist (do these in order)
 
@@ -59,15 +61,12 @@ mapping, admin-by-group, no duplicate on re-login, rebinding refusal);
 export PATH="$(nix develop ~/git/kidns -c sh -c 'echo $PATH'):/usr/bin:/bin"
 cd ~/git/kidns/kidns && go build ./... && go vet ./... && go test -count=1 ./...
 
-# 1. push this document (kidns master is 1 commit ahead of origin; the code it
-#    describes is already merged)
+# 1. push this document (a doc-only commit on top of the merged code)
 
-# 2. bump mon's kidns input so the new binary is deployed
-#    in a mon worktree off latest master:
-#      nix flake lock --update-input kidns
-#    (hosts/mon/** changes need a NixOS activation, not just the CI rsync)
-
-# 3. merge the mon.kidnsOIDC PR (Phase 3b) and deploy; the secret is already set
+# 2. turn SSO on: set mon.kidnsOIDC.enable = true; in hosts/mon/kidns.nix, then let mon
+#    activate (hosts/mon/** changes need a NixOS activation, not just the CI rsync).
+#    PR #38 already bumped mon's kidns input, so that activation also deploys the new
+#    binary. The client + secret are already in place.
 ```
 
 ## Phase 3b — finish SSO on mon
@@ -84,31 +83,29 @@ Keycloak client (realm `jaoa`) — **created**, client id `kidns.jaoa.dk`:
 - issuer is `https://auth.jaoa.dk/realms/jaoa` (the new canonical host; the old
   `auth.ts.jaoa.dk` still serves the same realm).
 
-Then:
+Done:
 
-1. ~~add `OIDC_CLIENT_SECRET=<value>` to the **existing** `kidns-glue-env` secret~~
-   **DONE** (friis/mon `master`);
-2. wire it in `hosts/mon/kidns.nix`. **DONE, module side**: `services.kidns-glue.oidc` is
-   now a modeled option group in `nixos/modules/glue.nix` - `enable`, `issuer`, `clientId`,
+1. ~~`OIDC_CLIENT_SECRET` in the `kidns-glue-env` sops secret~~ **DONE** (friis/mon).
+2. ~~model the options + wire mon~~ **DONE**: `services.kidns-glue.oidc` is a modeled
+   option group in `nixos/modules/glue.nix` - `enable`, `issuer`, `clientId`,
    `redirectUrl`, `adminGroup`, `defaultProfile`, and the secret as either `clientSecret`
    (literal env `GLUE_OIDC_CLIENT_SECRET`) or `clientSecretFile` (a file, handed over via
    systemd LoadCredential, surfaced as `GLUE_OIDC_CLIENT_SECRET_PATH`; preferred, e.g. a
-   sops secret). mon keeps only a thin host gate (`mon.kidnsOIDC.enable`) and sets the
-   values on `services.kidns-glue.oidc`. **Ordering caveat**: mon can only reference these
-   options after its kidns flake input is bumped to a rev that has them, so the mon change
-   follows the kidns push + flake bump.
-3. verify with `nix eval --json '.#nixosConfigurations.mon.config.systemd.services.kidns-glue.environment'`
-   in both the disabled and enabled states (synthetic extra module), as done for
-   `gitState`.
+   sops secret). mon keeps only a thin `mon.kidnsOIDC.enable` gate and sets the values on
+   `services.kidns-glue.oidc`; its kidns input is bumped to `272469a` (PR #38, merged).
+3. ~~verify the env in both states~~ **DONE** (no `GLUE_OIDC_*` when disabled; exactly the
+   three vars when enabled).
 
-Decide then: which profile new SSO users get by default
-(`--oidc-default-profile`), and whether the shared password stays enabled as
-break-glass (recommended - yes).
+Left to do:
+
+4. set `mon.kidnsOIDC.enable = true;` and activate mon. The secret already resolves from
+   the `kidns-glue-env` credentials file, so no `clientSecretFile` is needed unless you
+   move it to a dedicated sops secret.
 
 ## Phase 2b/5 — UI editing (the "much simpler than Technitium" goal)
 
-The UI is read-only today; the API already supports all of it. Slice in this order,
-each independently deployable:
+The UI started read-only; the API already supports all of it. Remaining slices, in
+this order, each independently deployable:
 
 1. ~~**Devices**~~ **DONE** (merged, `611ddbc`): an "Add device" form and per-row
    inline editing (a profile select+Save, plus rename/IP/MAC/owner/delete behind an
@@ -116,7 +113,7 @@ each independently deployable:
    form; a successful POST 303s back to `/devices`, a rejected one re-renders with an
    inline banner and the values you typed. Writes push to Technitium immediately
    (device mapping + `ApplyNow`); the background tick is the safety net.
-2. ~~**Roles**~~ **DONE** on `feat/users-roles-ui`: a role select + Save per row on the
+2. ~~**Roles**~~ **DONE** (merged, `1accf46`): a role select + Save per row on the
    People page (`POST /users/{id}/role`), admin-only and CSRF-protected. New users
    default to `user`; only an admin can grant `admin`. This is the primary way roles
    are managed now that the Keycloak client ships without a groups mapper - the OIDC
@@ -201,3 +198,5 @@ does not resubmit); htmx is only needed for inline partials.
   `hermes-walnut`, never a direct push, and never deploy before the merge.
 - `friis/dns` is the git-mirrored state repo; keep it **private** (device names,
   MACs and addresses live in it).
+- **Clean up throwaway git worktrees when done** - `git worktree remove --force <dir>`
+  then `git worktree prune` (and delete the merged branch). Never leave one behind.
