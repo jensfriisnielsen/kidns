@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"errors"
 	"net/http"
 
@@ -33,18 +34,24 @@ func (s *Server) createDevice(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid request body")
 		return
 	}
-	if req.Name == "" || req.IP == "" || req.ProfileID == 0 {
-		writeError(w, http.StatusBadRequest, "name, ip, and profile_id are required")
+	if req.Name == "" || req.IP == "" {
+		writeError(w, http.StatusBadRequest, "name and ip are required")
 		return
 	}
 
-	profile, err := s.st.GetProfile(req.ProfileID)
-	if errors.Is(err, store.ErrNotFound) {
-		writeError(w, http.StatusBadRequest, "profile_id does not exist")
-		return
-	} else if err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
-		return
+	// profile_id is optional: a device with none follows its owner's default
+	// profile (see the web UI's login-time assignment), then the service default.
+	group := ""
+	if req.ProfileID != 0 {
+		profile, err := s.st.GetProfile(req.ProfileID)
+		if errors.Is(err, store.ErrNotFound) {
+			writeError(w, http.StatusBadRequest, "profile_id does not exist")
+			return
+		} else if err != nil {
+			writeError(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		group = profile.TechnitiumGroup
 	}
 
 	d := &store.Device{Name: req.Name, IP: req.IP, MAC: req.MAC, ProfileID: req.ProfileID}
@@ -53,7 +60,7 @@ func (s *Server) createDevice(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if err := s.tc.SetDeviceMapping(r.Context(), d.IP, profile.TechnitiumGroup); err != nil {
+	if err := s.syncDeviceMapping(r.Context(), d.IP, group); err != nil {
 		writeError(w, http.StatusBadGateway, "device saved, but failed to update Technitium: "+err.Error())
 		return
 	}
@@ -111,13 +118,19 @@ func (s *Server) updateDevice(w http.ResponseWriter, r *http.Request) {
 		d.ProfileID = req.ProfileID
 	}
 
-	profile, err := s.st.GetProfile(d.ProfileID)
-	if errors.Is(err, store.ErrNotFound) {
-		writeError(w, http.StatusBadRequest, "profile_id does not exist")
-		return
-	} else if err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
-		return
+	// A device with no profile has no group to map (its owner's default, then the
+	// service default, apply instead), so look the profile up only when there is one.
+	group := ""
+	if d.ProfileID != 0 {
+		profile, err := s.st.GetProfile(d.ProfileID)
+		if errors.Is(err, store.ErrNotFound) {
+			writeError(w, http.StatusBadRequest, "profile_id does not exist")
+			return
+		} else if err != nil {
+			writeError(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		group = profile.TechnitiumGroup
 	}
 
 	if err := s.st.UpdateDevice(d); err != nil {
@@ -131,12 +144,21 @@ func (s *Server) updateDevice(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	if err := s.tc.SetDeviceMapping(r.Context(), d.IP, profile.TechnitiumGroup); err != nil {
+	if err := s.syncDeviceMapping(r.Context(), d.IP, group); err != nil {
 		writeError(w, http.StatusBadGateway, "device saved, but failed to update Technitium: "+err.Error())
 		return
 	}
 
 	writeJSON(w, http.StatusOK, d)
+}
+
+// syncDeviceMapping points an address at a Technitium group, or clears its mapping
+// when the group is empty (a device that has no profile of its own).
+func (s *Server) syncDeviceMapping(ctx context.Context, ip, group string) error {
+	if group == "" {
+		return s.tc.RemoveDeviceMapping(ctx, ip)
+	}
+	return s.tc.SetDeviceMapping(ctx, ip, group)
 }
 
 func (s *Server) deleteDevice(w http.ResponseWriter, r *http.Request) {
@@ -182,18 +204,23 @@ func (s *Server) switchDeviceProfile(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var req profileRefRequest
-	if err := readJSON(r, &req); err != nil || req.ProfileID == 0 {
-		writeError(w, http.StatusBadRequest, "profile_id is required")
+	if err := readJSON(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid request body")
 		return
 	}
-
-	profile, err := s.st.GetProfile(req.ProfileID)
-	if errors.Is(err, store.ErrNotFound) {
-		writeError(w, http.StatusBadRequest, "profile_id does not exist")
-		return
-	} else if err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
-		return
+	// profile_id 0 is meaningful: it clears the device's profile, so the device
+	// falls back to its owner's default and then the service default.
+	group := ""
+	if req.ProfileID != 0 {
+		profile, err := s.st.GetProfile(req.ProfileID)
+		if errors.Is(err, store.ErrNotFound) {
+			writeError(w, http.StatusBadRequest, "profile_id does not exist")
+			return
+		} else if err != nil {
+			writeError(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		group = profile.TechnitiumGroup
 	}
 
 	if err := s.st.SetDeviceProfile(id, req.ProfileID); err != nil {
@@ -201,11 +228,11 @@ func (s *Server) switchDeviceProfile(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if err := s.tc.SetDeviceMapping(r.Context(), d.IP, profile.TechnitiumGroup); err != nil {
+	if err := s.syncDeviceMapping(r.Context(), d.IP, group); err != nil {
 		writeError(w, http.StatusBadGateway, "profile switched, but failed to update Technitium: "+err.Error())
 		return
 	}
 
 	s.applyNowBestEffort(r)
-	writeJSON(w, http.StatusOK, map[string]any{"status": "ok", "profile": profile})
+	writeJSON(w, http.StatusOK, map[string]any{"status": "ok", "profile_id": req.ProfileID})
 }
