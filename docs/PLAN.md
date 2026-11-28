@@ -33,8 +33,54 @@ its next `system.autoUpgrade` run (hourly).
 **Sitting locally, unpushed** (the clone cannot fetch, so "origin" here is the last
 fetched ref): `cab5848` (this plan's refresh) and `9b0e578` (the mobile polish) on
 `master`, plus `cc40031` (device discovery) on `feat/device-discovery`, and the whole
-**device-assignment / profile-ownership** slice on `feat/profile-owners` (see below).
+**device-assignment / profile-ownership** slice on `feat/profile-owners` (see below), plus
+the **Technitium Advanced Blocking client fix** on `feat/technitium-advanced-blocking`
+(see below).
 jaoa pushes and merges; nothing below is live until then.
+
+### Technitium Advanced Blocking client — fixed (`feat/technitium-advanced-blocking`, unpushed)
+
+**The glue could not write to Technitium at all.** On the live host every push failed
+with `technitium request POST /api/apps/config/set: technitium API error: The given key
+was not present in the dictionary`, so profiles, custom blocked domains and the
+device→group mapping existed only in the SQLite store and never reached the resolver.
+Three independent bugs, each confirmed against the live Advanced Blocking 11.2.1 app:
+
+1. **The config is double-encoded.** `GET /api/apps/config/get` returns
+   `{"status":"ok","response":{"config":"<the config as a JSON STRING>"}}`. The client
+   unmarshalled the whole envelope into its config map, so `cfg["groups"]` was always
+   nil and it pushed the envelope back as the config. Now it unwraps `response.config`
+   and decodes the string (an object form is tolerated too).
+2. **The client map is `networkGroupMap`, not `groupMap`.** Advanced Blocking keys
+   clients on IP/subnet via `networkGroupMap` (`localEndPointGroupMap` covers DoH/local
+   endpoints); a config without `networkGroupMap` is rejected outright. Device mapping
+   now read-modify-writes `networkGroupMap`.
+3. **A group entry must carry every list key.** The app reads `name`, `allowed`,
+   `blocked`, `blockListUrls`, `allowListUrls`, `allowedRegex`, `blockedRegex`,
+   `regexAllowListUrls`, `regexBlockListUrls`, `adblockListUrls` with a helper that
+   throws `KeyNotFoundException` when a key is missing — which fails the WHOLE config,
+   not just that group. Entries are now written complete, preserving any keys already
+   present so a group tuned in the Technitium console survives a rewrite.
+
+Verified: a live round-trip on mon (the corrected shape is accepted, the old shape
+reproduced the error) plus a bisection (`E1`/`E2`/`E3` rejected, `E5` accepted) that
+pinned the required keys; `go build ./... && go vet ./... && go test ./...` green,
+including a new suite that fakes the server's envelope and its required-key rejection;
+the built binary pushed group `test` (`youtube.com` blocked) to the LIVE server, and a
+throwaway live probe mapped the device into `networkGroupMap`.
+
+### Git-synced state — being switched on for mon (PR #49, fork → `friis/mon`)
+
+`mon.kidnsStateSync.enable = true` (one line in `hosts/mon/kidns.nix`). The state mirror
+code was merged long ago but left off; the prerequisites now all exist: the
+`kidns-glue-env` sops secret already carries `STATE_GIT_CREDENTIALS`, and that token has
+**push** (and admin) on the private `friis/dns` (checked through the Forgejo API), whose
+default branch `main` is what the module configures. The unit's `preStart` writes the
+credential store and does a non-fatal first clone.
+
+`hosts/mon/**` is not on the CI rsync track, so it lands on mon's next NixOS activation
+(hourly `system.autoUpgrade`), not on merge.
+
 
 ### Device assignment + profile ownership (`feat/profile-owners`, unpushed)
 
@@ -148,6 +194,20 @@ cd ~/git/kidns/kidns && go build ./... && go vet ./... && go test -count=1 ./...
 #    `services.kidns-glue.trustedProxies` to the podman bridge subnet - the option only
 #    exists once mon's kidns input is bumped past that merge. Without it every sign-in is
 #    still attributed to Traefik and no device is assigned to anyone.
+#
+# 5. jaoa: push and merge feat/technitium-advanced-blocking (d3f56e7) - the fix that
+#    lets the glue write to Technitium at all. Until it is merged and mon's kidns input
+#    is bumped past it, no profile edit, custom domain or device mapping reaches the
+#    resolver (the live instance was made correct by hand from this fix's verified
+#    shape, but the running service cannot yet maintain it). Code-only: no host change.
+#
+# 6. jaoa: review and merge friis/mon PR #49 (enable mon.kidnsStateSync). It lands on
+#    mon's next NixOS activation (hourly system.autoUpgrade); no manual step.
+#    NOTE: `GLUE_TRUSTED_PROXIES` sitting in the kidns-glue-env secret does NOTHING -
+#    the service reads only TECHNITIUM_API_TOKEN / NTFY_AUTH_TOKEN /
+#    GLUE_SHARED_PASSWORD_HASH / OIDC_CLIENT_SECRET from that file, and reads
+#    GLUE_TRUSTED_PROXIES from the ENVIRONMENT only. So step 4's host edit is still
+#    required; the secret line is inert and can be removed.
 ```
 
 ## Phase 3b — finish SSO on mon
@@ -310,10 +370,35 @@ submission that landed in the store.
 - **Never paste a masked token back into a command.** Tool output masks addresses as
   `[IP_ADDRESS]`; copying that text into a flag makes it a literal (DNS lookup of
   `IP_ADDRESS` fails). Use a hostname (`localhost`) instead of an address literal.
-- **The default scheduler tick is 1m** (was 30s), in `config.go`, `nixos/modules/glue.nix`
+- **The scheduler tick default is 1m** (was 30s), in `config.go`, `nixos/modules/glue.nix`
   and the README. Edits apply immediately; the tick only catches time-driven transitions
   (window boundaries, override/kill-switch expiry), so a boundary can flip up to a minute
   late - deliberately accepted.
+- **Technitium's Advanced Blocking config shape** (verified against app 11.2.1 / server
+  15.5.1 on mon): `GET /api/apps/config/get` wraps the config as
+  `{"status":"ok","response":{"config":"<config as a JSON STRING>"}}` - it must be
+  unwrapped AND decoded twice. The client→group map is `networkGroupMap` (IP/subnet →
+  group); `localEndPointGroupMap` covers DoH/local endpoints; there is **no `groupMap`**.
+  A group entry must carry every list key (`allowed`, `blocked`, `blockListUrls`,
+  `allowListUrls`, `allowedRegex`, `blockedRegex`, `regexAllowListUrls`,
+  `regexBlockListUrls`, `adblockListUrls`) plus `name` - the app's `ReadArray` throws
+  `KeyNotFoundException`, which the API reports as
+  `"The given key was not present in the dictionary"` and which rejects the WHOLE config,
+  not just that group. `blockAsNxDomain`/`allowTxtBlockingReport`/`blockingAddresses` have
+  defaults but are written anyway. Both auth forms work (`?token=` query param and
+  `Authorization: Bearer`). Source to read for the exact model:
+  `github.com/TechnitiumSoftware/DnsServer` → `Apps/AdvancedBlockingApp/App.cs`
+  (the `Group` class + `InitializeAsync`).
+- **Reading the live kidns SQLite store: copy the `-wal` file too.** The service runs
+  SQLite in WAL mode, so `cat kidns.db` alone misses every row committed since the last
+  checkpoint - a device that plainly exists (the log shows it being saved) looks absent.
+  Copy `kidns.db`, `kidns.db-wal` and `kidns.db-shm` and open the `.db` locally.
+- **`GLUE_TRUSTED_PROXIES` in a credentials file is INERT.** The service reads only
+  `TECHNITIUM_API_TOKEN`, `NTFY_AUTH_TOKEN`, `GLUE_SHARED_PASSWORD_HASH` and
+  `OIDC_CLIENT_SECRET` from the dotenv; every other knob (`GLUE_TRUSTED_PROXIES`,
+  `GLUE_GIT_STATE_*`, `GLUE_OIDC_*`) comes from the ENVIRONMENT. A `GLUE_TRUSTED_PROXIES`
+  line in `kidns-glue-env` does nothing on its own - the host must set the module option
+  (which renders the env).
 
 ## Conventions
 
