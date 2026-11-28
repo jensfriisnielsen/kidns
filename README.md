@@ -34,12 +34,14 @@ See "First things to do on a real machine" below for what's left.
     this polls its query log every ~15s).
   - A **REST API** and an embedded web UI (`internal/webui`, phase 2) - server-rendered
     HTML with templates + a vendored htmx, so the tailnet-only host needs no outbound
-    access. Pages: overview (kill switch + per-profile state), profiles, devices and
-    activity; sign-in reuses the shared password and the same session cookie as the API.
-    **Devices are editable through the UI** (add, rename, change profile, set owner,
-    delete) - blocked to administrators, with a per-session CSRF token and an immediate
-    push to Technitium; the other pages are still read-only and the API remains complete
-    for everything.
+    access. Pages: overview (kill switch + per-profile state), profiles, schedules,
+    devices, people and activity; sign-in reuses the shared password (or SSO) and the
+    same session cookie as the API. **Everything is editable through the UI** - profiles
+    (create/edit/delete, blocklists/allowlists, custom domains, weekly schedule with
+    overnight windows), devices (add, rename, change profile, set owner, delete), roles,
+    the kill switch and per-profile pauses - blocked to administrators, with a
+    per-session CSRF token and an immediate push to Technitium. The REST API remains
+    complete for everything.
 
 Policy is **DNS-only, best-effort** by design (no firewall-level anti-circumvention) and
 the OpenWrt router's DHCP configuration is **never touched automatically** - you manage
@@ -74,9 +76,11 @@ profiles:
     schedules:                    # allow-windows: blocking is OFF inside them
       - { days: [mon, tue, wed, thu, fri], allow: "06:00-21:00" }
       - { days: [sat, sun],              allow: "07:00-22:00" }
+      # a window may also wrap past midnight: "21:00-06:00" covers the evening and
+      # the next morning
 devices:
   - { name: "Lea iPad", mac: "aa:bb:cc:dd:ee:ff", ip: "[IP_ADDRESS]", profile: kids }
-users: []                         # reserved for the OIDC phase
+users: []                         # people, their roles and their default profile
 ```
 
 A list definition is either a single URL or a list; entries may each be an upstream list
@@ -272,9 +276,11 @@ Still open:
   correctly surfaces "DNS application was not found" until installed, and the service
   degrades gracefully rather than crashing). Install the app on your real Pi and re-run
   the VM test, or just exercise `POST /api/v1/devices` by hand, to confirm the final piece.
-- The web UI is read-only for now: it shows the kill switch, profiles, devices and
-  alerts, but creating/editing profiles, devices and schedules still goes through the
-  REST API. UI-driven editing is the next piece of the web work.
+- The web UI's remaining gaps are the small ones: the tables are not yet
+  mobile-optimised, and "adopt a discovered device" (listing clients seen in Technitium's
+  query log with the unknowns highlighted) is still to come - the data path exists in
+  `internal/technitium/logs.go`. Everything else (profiles, schedules, devices, roles,
+  kill switch, pauses) is editable in the UI.
 - Password hashing for the shared login is a plain SHA-256 compare (stdlib-only, no
   external dependency to vendor-verify here) - fine behind Tailscale/LAN for a household
   tool, but swap in `golang.org/x/crypto/bcrypt` if you want slower, salted hashing.

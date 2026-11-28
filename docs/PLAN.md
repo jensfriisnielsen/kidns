@@ -21,14 +21,16 @@ human, and the concrete next slices in order.
 | **Modeled OIDC options** (`services.kidns-glue.oidc.*`, incl. `clientSecret` / `clientSecretFile` -> `GLUE_OIDC_CLIENT_SECRET` / `_PATH`) | kidns `master` | `272469a` |
 | mon: OIDC wired via the modeled options (thin `mon.kidnsOIDC.enable` gate + values; kidns input bumped) | friis/mon `master` | PR #38 (`07cbc7f`) |
 
-Everything above is on `master`, except the profile editor below, which is committed on
-the local branch `feat/profiles-ui` and waiting for jaoa to push.
+Everything above is on `master`, except the three editing slices below, which are
+committed on the local branch `feat/profiles-ui` and waiting for jaoa to push.
 
-### Committed locally, not pushed yet
+### Committed locally, not pushed yet (branch `feat/profiles-ui`)
 
-| what | where | commit |
-| --- | --- | --- |
-| **Profiles editable in the web UI** (create/edit/delete; name, description, unrestricted, ticked blocklists/allowlists, custom domains; admin-only + CSRF; slugged Technitium group fixed at creation; delete refused while devices are assigned) | kidns `feat/profiles-ui` | `cded9cf` |
+| what | commit |
+| --- | --- |
+| **Profiles editable in the web UI** (create/edit/delete; name, description, unrestricted, ticked blocklists/allowlists, custom domains; admin-only + CSRF; slugged Technitium group fixed at creation; delete refused while devices are assigned) | `cded9cf` |
+| **Weekly schedule editor** (`/profiles/{id}/schedule`; day + two times per line, blank lines dropped) **and overnight windows** (a start after the end now wraps midnight - lockstep change in the API validator, the state schema and `scheduler.inScheduleWindow`) | `9416510` |
+| **Kill switch + temporary overrides** (overview form to pause everything for N minutes with a reason and resume; per-profile "pause for N minutes" / "resume now"; minutes capped at a week) | `9416510` |
 
 ### SSO is now live in production
 
@@ -58,8 +60,8 @@ mapping, admin-by-group, no duplicate on re-login, rebinding refusal);
 2. ~~Decide the default profile for new SSO users~~ **DONE** - the top-level
    `services.kidns-glue.defaultProfile = "users"`; the shared password stays as
    break-glass.
-3. **Push and deploy the profile editor**: review `feat/profiles-ui` (`cded9cf`), push,
-   merge, then bump mon's kidns input and activate.
+3. **Push and deploy the editing slices**: review `feat/profiles-ui` (`cded9cf`,
+   `9416510`), push, merge, then bump mon's kidns input and activate.
 
 ## Resume checklist (do these in order)
 
@@ -70,8 +72,8 @@ cd ~/git/kidns/kidns && go build ./... && go vet ./... && go test -count=1 ./...
 
 # 1. push this document (a doc-only commit on top of the merged code)
 
-# 2. SSO is already on and live - no action needed. The next deployment is the profile
-#    editor: push the feat/profiles-ui branch, merge, then bump mon's kidns input and
+# 2. SSO is already on and live - no action needed. The next deployment is the editing
+#    slices: push the feat/profiles-ui branch, merge, then bump mon's kidns input and
 #    activate (hosts/mon/** changes need a NixOS activation, not just the CI rsync).
 ```
 
@@ -134,12 +136,17 @@ this order, each independently deployable:
    never renamed afterwards; a same-slug name gets a `-2` suffix instead of adopting
    another profile's group. Deleting a profile is refused while devices still point at
    it, and best-effort removes the group from Advanced Blocking.
-4. **Schedules**: a weekly grid editor (day x window). The store only keeps
-   per-day `start_time`/`end_time` rows and rejects `start >= end`, so **overnight
-   windows (e.g. 21:00-06:00) are not representable** - either split them across
-   two rows at write time or relax the rule; decide before building the editor.
-5. **Kill switch + temporary overrides** ("pause for 1 hour") - highest-value
-   household feature and a small form.
+4. ~~**Schedules**~~ **DONE** (on `feat/profiles-ui`, `9416510`): a weekly editor at
+   `/profiles/{id}/schedule` - one day select plus two time fields per line, blank lines
+   dropped on save, so an empty grid means "blocked always". Overnight windows are now
+   representable: **the store rule was relaxed** (decided with jaoa) so a start after the
+   end wraps midnight, matching the API validator, the state-document validator and
+   `scheduler.inScheduleWindow` (which also looks at the previous day's window in the
+   small hours). `scheduleSummary` marks a wrapping window with `+1`.
+5. ~~**Kill switch + temporary overrides**~~ **DONE** (on `feat/profiles-ui`, `9416510`):
+   the overview has a kill-switch form (pause all blocking for N minutes, optional
+   reason, resume now) and each profile card has "pause for N minutes" / "resume now".
+   Minutes are validated 1..10080 so a typo cannot pause forever.
 6. **Mobile polish**: the tables are the weak point; consider card layout under
    ~640px.
 
@@ -200,6 +207,22 @@ does not resubmit); htmx is only needed for inline partials.
   `-2`/`-3` suffix on collision) and never changes: renaming a profile leaves the
   Advanced Blocking group - and every device mapped to it - alone. To truly rename a
   group, delete the profile and recreate it.
+- **A schedule window whose start is after its end wraps midnight** (21:00-06:00 is an
+  allow window running into the next morning, and it belongs to its start day). Three
+  places must agree: the API's `validWindow`, the state schema's `validAllow` (both
+  reject only equal ends) and `scheduler.inScheduleWindow`, which also matches the
+  *previous* day's wrapping window during the small hours - and any new validator must be
+  kept in step with those three.
+- **To eyeball the UI, run the real binary** with dummy config:
+  `GLUE_LISTEN_ADDRESS=localhost GLUE_PORT=8099 GLUE_SHARED_PASSWORD_HASH=<sha256 hex of
+  a throwaway password> TECHNITIUM_API_TOKEN=<dummy> GLUE_NTFY_URL=<dummy>
+  GLUE_NTFY_TOPIC=<dummy> ./kidns serve`. All of those are required before it will start
+  (ntfy url AND topic together, or neither). Seed the SQLite DB directly for content -
+  but timestamp rows with the store's own layout `2006-01-02T15:04:05.000000000Z`, or
+  `parseTime` fails and every page renders "Not found".
+- **Never paste a masked token back into a command.** Tool output masks addresses as
+  `[IP_ADDRESS]`; copying that text into a flag makes it a literal (DNS lookup of
+  `IP_ADDRESS` fails). Use a hostname (`localhost`) instead of an address literal.
 - **The default scheduler tick is 1m** (was 30s), in `config.go`, `nixos/modules/glue.nix`
   and the README. Edits apply immediately; the tick only catches time-driven transitions
   (window boundaries, override/kill-switch expiry), so a boundary can flip up to a minute
