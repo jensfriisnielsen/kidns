@@ -10,6 +10,11 @@ import (
 
 var ErrNotFound = errors.New("not found")
 
+var (
+	ErrNameTaken = errors.New("name already in use")
+	ErrIPTaken   = errors.New("ip already in use")
+)
+
 // Fixed-width (always 9 fractional digits, zero-padded - note the zeros rather than
 // RFC3339Nano's trailing-zero-trimming nines) so that timestamps remain correctly
 // lexicographically sortable as plain TEXT in SQLite (used by GetActiveOverride's range
@@ -219,7 +224,33 @@ func scanDevice(row interface {
 	return &d, nil
 }
 
+// checkDeviceUnique enforces the registry's two uniqueness rules (name is
+// case-insensitive; ip is exact) for a create (excludeID 0) or an update
+// (excludeID = the row being changed, so a row does not clash with itself).
+func (s *Store) checkDeviceUnique(name, ip string, excludeID int64) error {
+	var id int64
+	err := s.db.QueryRow(`SELECT id FROM devices WHERE name = ? COLLATE NOCASE AND id <> ? LIMIT 1`, name, excludeID).Scan(&id)
+	if err == nil {
+		return ErrNameTaken
+	} else if !errors.Is(err, sql.ErrNoRows) {
+		return err
+	}
+	err = s.db.QueryRow(`SELECT id FROM devices WHERE ip = ? AND id <> ? LIMIT 1`, ip, excludeID).Scan(&id)
+	if err == nil {
+		return ErrIPTaken
+	} else if !errors.Is(err, sql.ErrNoRows) {
+		return err
+	}
+	return nil
+}
+
 func (s *Store) CreateDevice(d *Device) error {
+	if d.Name == "" {
+		d.Name = d.IP // the IP is the default name
+	}
+	if err := s.checkDeviceUnique(d.Name, d.IP, 0); err != nil {
+		return err
+	}
 	now := formatTime(time.Now())
 	res, err := s.db.Exec(
 		`INSERT INTO devices (name, ip, mac, profile_id, owner, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)`,
@@ -275,6 +306,12 @@ func (s *Store) ListDevices() ([]Device, error) {
 }
 
 func (s *Store) UpdateDevice(d *Device) error {
+	if d.Name == "" {
+		d.Name = d.IP
+	}
+	if err := s.checkDeviceUnique(d.Name, d.IP, d.ID); err != nil {
+		return err
+	}
 	now := formatTime(time.Now())
 	_, err := s.db.Exec(
 		`UPDATE devices SET name = ?, ip = ?, mac = ?, profile_id = ?, owner = ?, updated_at = ? WHERE id = ?`,

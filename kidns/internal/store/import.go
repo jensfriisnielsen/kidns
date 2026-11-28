@@ -74,7 +74,6 @@ func (s *Store) ReplaceAll(d ImportData) error {
 	for _, stmt := range []string{
 		`DELETE FROM profile_blocklists`,
 		`DELETE FROM profile_allowlists`,
-		`DELETE FROM user_source_ips`,
 		`DELETE FROM profile_owners`,
 		`DELETE FROM users`,
 		`DELETE FROM devices`,
