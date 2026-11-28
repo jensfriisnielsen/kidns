@@ -2,7 +2,28 @@
 <h1>Overview</h1>
 
 {{if .Kill.Active}}
-<div class="banner warn">Blocking is paused for everyone{{with .Kill.Reason}} — {{.}}{{end}}.</div>
+<div class="banner warn">Blocking is paused for everyone{{if .KillEnds}} until {{.KillEnds}}{{end}}{{with .Kill.Reason}} — {{.}}{{end}}.</div>
+{{end}}
+
+{{if .CanEdit}}
+<section class="profile">
+  <h2>Kill switch</h2>
+  {{if .Kill.Active}}
+  <p class="muted">Blocking is off for every profile{{if .KillEnds}} until {{.KillEnds}}{{end}}.</p>
+  <form method="post" action="/killswitch/resume" class="inline">
+    <input type="hidden" name="csrf" value="{{.CSRF}}">
+    <button type="submit">Resume blocking now</button>
+  </form>
+  {{else}}
+  <p class="muted">Pause filtering for the whole household for a while.</p>
+  <form method="post" action="/killswitch" class="inline">
+    <input type="hidden" name="csrf" value="{{.CSRF}}">
+    <label class="check">For <input type="number" name="minutes" min="1" max="10080" value="{{if .PauseMinutes}}{{.PauseMinutes}}{{else}}60{{end}}" style="width:5.5rem"> minutes</label>
+    <label class="check">Reason <input name="reason" value="{{.PauseNote}}" placeholder="e.g. movie night"></label>
+    <button type="submit">Pause all blocking</button>
+  </form>
+  {{end}}
+</section>
 {{end}}
 
 <section class="cards">

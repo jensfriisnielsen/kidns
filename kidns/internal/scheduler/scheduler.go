@@ -165,14 +165,26 @@ func (s *Scheduler) inScheduleWindow(profileID int64, now time.Time) (bool, erro
 		return false, err
 	}
 	dow := int(now.Weekday()) // time.Weekday: Sunday = 0, matching our schema
+	prev := (dow + 6) % 7     // the day whose overnight window can still be running
 	nowHM := now.Format("15:04")
 
 	for _, w := range windows {
-		if w.DayOfWeek != dow {
-			continue
-		}
-		if w.StartTime <= nowHM && nowHM < w.EndTime {
-			return true, nil
+		switch {
+		case w.StartTime < w.EndTime:
+			// A same-day window, e.g. 06:00-21:00.
+			if w.DayOfWeek == dow && w.StartTime <= nowHM && nowHM < w.EndTime {
+				return true, nil
+			}
+		default:
+			// A window that wraps midnight, e.g. 21:00-06:00: it belongs to its start
+			// day and runs into the next one, so it matches either the evening half on
+			// its own day or the morning half on the following day.
+			if w.DayOfWeek == dow && nowHM >= w.StartTime {
+				return true, nil
+			}
+			if w.DayOfWeek == prev && nowHM < w.EndTime {
+				return true, nil
+			}
 		}
 	}
 	return false, nil

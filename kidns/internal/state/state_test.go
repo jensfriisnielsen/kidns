@@ -165,7 +165,7 @@ func TestValidateRejectsBrokenDocuments(t *testing.T) {
 		"bad version":       "version: 99\nsettings: {kill_switch: {active: false}}\nprofiles: []\ndevices: []\n",
 		"unknown list ref":  "version: 1\nsettings: {kill_switch: {active: false}}\nprofiles:\n  - {name: k, technitium_group: k, blocklists: [nope]}\ndevices: []\nusers: []\n",
 		"bad day":           "version: 1\nsettings: {kill_switch: {active: false}}\nprofiles:\n  - {name: k, technitium_group: k, schedules: [{days: [funday], allow: '06:00-07:00'}]}\ndevices: []\nusers: []\n",
-		"bad window order":  "version: 1\nsettings: {kill_switch: {active: false}}\nprofiles:\n  - {name: k, technitium_group: k, schedules: [{days: [mon], allow: '07:00-06:00'}]}\ndevices: []\nusers: []\n",
+		"bad window ends":   "version: 1\nsettings: {kill_switch: {active: false}}\nprofiles:\n  - {name: k, technitium_group: k, schedules: [{days: [mon], allow: '07:00-07:00'}]}\ndevices: []\nusers: []\n",
 		"device no profile": "version: 1\nsettings: {kill_switch: {active: false}}\nprofiles: []\ndevices:\n  - {name: d, ip: '192.0.2.10', profile: ghost}\nusers: []\n",
 		"duplicate ip":      "version: 1\nsettings: {kill_switch: {active: false}}\nprofiles:\n  - {name: k, technitium_group: k}\ndevices:\n  - {name: a, ip: '192.0.2.10', profile: k}\n  - {name: b, ip: '192.0.2.10', profile: k}\nusers: []\n",
 		"bad list entry":    "version: 1\nsettings: {kill_switch: {active: false}}\nblocklists: {ads: 'not a domain'}\nprofiles: []\ndevices: []\nusers: []\n",
@@ -183,6 +183,29 @@ func TestUnknownKeysAreRejected(t *testing.T) {
 	_, err := state.Parse([]byte("version: 1\nsettings: {kill_switch: {active: false}}\nprofiless: []\nprofiles: []\ndevices: []\nusers: []\n"))
 	if err == nil || !strings.Contains(err.Error(), "profiless") {
 		t.Fatalf("want a strict unknown-field error, got %v", err)
+	}
+}
+
+// A window whose start is after its end wraps midnight and must be accepted and round-trip.
+func TestOvernightWindowRoundTrips(t *testing.T) {
+	st := openStore(t)
+	doc, err := state.Parse([]byte("version: 1\nsettings: {kill_switch: {active: false}}\nprofiles:\n  - {name: kids, technitium_group: kids, schedules: [{days: [mon, tue], allow: '21:00-06:00'}]}\ndevices: []\nusers: []\n"))
+	if err != nil {
+		t.Fatalf("parse an overnight window: %v", err)
+	}
+	if err := state.Apply(st, doc); err != nil {
+		t.Fatalf("apply: %v", err)
+	}
+	snap, err := state.Snapshot(st)
+	if err != nil {
+		t.Fatalf("snapshot: %v", err)
+	}
+	out, err := state.Render(snap)
+	if err != nil {
+		t.Fatalf("render: %v", err)
+	}
+	if !strings.Contains(string(out), "21:00-06:00") {
+		t.Fatalf("overnight window did not survive the round trip:\n%s", out)
 	}
 }
 

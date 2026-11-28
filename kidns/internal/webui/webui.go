@@ -37,7 +37,7 @@ var files embed.FS
 // contentPages are the pages that render inside the base layout; each gets its
 // own parsed template set (base + that page) so every one can define `content`
 // without colliding with the others.
-var contentPages = []string{"dashboard", "profiles", "devices", "users", "activity", "notfound", "forbidden"}
+var contentPages = []string{"dashboard", "profiles", "schedule", "devices", "users", "activity", "notfound", "forbidden"}
 
 // oidcStateCookieName carries the anti-CSRF state between /auth/login and the
 // provider's callback.
@@ -73,7 +73,8 @@ type UI struct {
 }
 
 // templateFuncs are the small helpers the profile forms need: "has" ticks a checkbox
-// whose id is in the selected set, "join" renders a domain list into a textarea.
+// whose id is in the selected set, "join" renders a domain list into a textarea, and
+// "dayOptions" builds the day <select> of the schedule editor.
 var templateFuncs = template.FuncMap{
 	"has": func(ids []int64, id int64) bool {
 		for _, x := range ids {
@@ -83,7 +84,32 @@ var templateFuncs = template.FuncMap{
 		}
 		return false
 	},
-	"join": strings.Join,
+	"join":       strings.Join,
+	"dayOptions": dayOptions,
+}
+
+// dayOption is one <option> of the schedule editor's day select. The empty value is the
+// "not set" line.
+type dayOption struct {
+	Value    string
+	Label    string
+	Selected bool
+}
+
+// scheduleDays is Monday-first (matching the rest of the UI); the values are Go's
+// time.Weekday numbers (Sunday = 0), which is what the store uses.
+var scheduleDays = []struct{ value, label string }{
+	{"1", "mon"}, {"2", "tue"}, {"3", "wed"}, {"4", "thu"}, {"5", "fri"}, {"6", "sat"}, {"0", "sun"},
+}
+
+func dayOptions(selected int) []dayOption {
+	out := make([]dayOption, 0, len(scheduleDays)+1)
+	out = append(out, dayOption{Value: "", Label: "—", Selected: selected < 0})
+	for _, d := range scheduleDays {
+		v, _ := strconv.Atoi(d.value)
+		out = append(out, dayOption{Value: d.value, Label: d.label, Selected: v == selected})
+	}
+	return out
 }
 
 // New builds the UI. A template/asset error is returned rather than panicking so
@@ -138,6 +164,12 @@ func (u *UI) routes() {
 	mux.Handle("POST /profiles", u.requireAdmin(u.requireCSRF(u.profileCreate)))
 	mux.Handle("POST /profiles/{id}", u.requireAdmin(u.requireCSRF(u.profileUpdate)))
 	mux.Handle("POST /profiles/{id}/delete", u.requireAdmin(u.requireCSRF(u.profileDelete)))
+	mux.Handle("GET /profiles/{id}/schedule", u.requireAuth(u.schedulePage))
+	mux.Handle("POST /profiles/{id}/schedule", u.requireAdmin(u.requireCSRF(u.profileScheduleSave)))
+	mux.Handle("POST /profiles/{id}/pause", u.requireAdmin(u.requireCSRF(u.profilePause)))
+	mux.Handle("POST /profiles/{id}/resume", u.requireAdmin(u.requireCSRF(u.profileResume)))
+	mux.Handle("POST /killswitch", u.requireAdmin(u.requireCSRF(u.killSwitchActivate)))
+	mux.Handle("POST /killswitch/resume", u.requireAdmin(u.requireCSRF(u.killSwitchResume)))
 	mux.Handle("GET /devices", u.requireAuth(u.devicesPage))
 	mux.Handle("POST /devices", u.requireAdmin(u.requireCSRF(u.deviceCreate)))
 	mux.Handle("POST /devices/{id}", u.requireAdmin(u.requireCSRF(u.deviceUpdate)))
@@ -520,6 +552,13 @@ func (u *UI) adoptDevice(ctx context.Context, ipStr string, user *store.User) bo
 // ---------- pages ----------
 
 func (u *UI) dashboard(w http.ResponseWriter, r *http.Request) {
+	u.renderDashboard(w, r, http.StatusOK, page{})
+}
+
+// renderDashboard loads the kill switch, the profile rows and the counts, then renders
+// the overview. The kill-switch handlers call it again (with an Error and the values the
+// user typed) on a rejected submission.
+func (u *UI) renderDashboard(w http.ResponseWriter, r *http.Request, status int, p page) {
 	now := time.Now()
 
 	ks, err := u.st.GetKillSwitch()
@@ -543,13 +582,19 @@ func (u *UI) dashboard(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	u.render(w, r, http.StatusOK, "dashboard", page{
-		Title: "Overview", Nav: "dashboard",
-		Kill: ks, Profiles: rows,
-		DeviceCount:  len(devices),
-		BlockedCount: blocking,
-		UserCount:    len(users),
-	})
+	p.Kill = ks
+	if ks.EndsAt != nil {
+		p.KillEnds = ks.EndsAt.Local().Format("15:04")
+	}
+	p.Profiles = rows
+	p.DeviceCount = len(devices)
+	p.BlockedCount = blocking
+	p.UserCount = len(users)
+	if p.Title == "" {
+		p.Title = "Overview"
+	}
+	p.Nav = "dashboard"
+	u.render(w, r, status, "dashboard", p)
 }
 
 func (u *UI) profilesPage(w http.ResponseWriter, r *http.Request) {
@@ -1087,6 +1132,252 @@ func (u *UI) profileDelete(w http.ResponseWriter, r *http.Request) {
 	http.Redirect(w, r, "/profiles", http.StatusSeeOther)
 }
 
+// ---------- kill switch and temporary overrides (admin only) ----------
+
+// parseMinutes reads a positive number of minutes from a form, capped at a week so a
+// mistyped number cannot pause blocking indefinitely.
+func parseMinutes(s string) (int, bool) {
+	n, err := strconv.Atoi(strings.TrimSpace(s))
+	if err != nil || n <= 0 || n > 7*24*60 {
+		return 0, false
+	}
+	return n, true
+}
+
+const minutesHint = "Give a number of minutes between 1 and 10080 (one week)."
+
+// killSwitchActivate pauses blocking for every profile for the given number of minutes.
+func (u *UI) killSwitchActivate(w http.ResponseWriter, r *http.Request) {
+	minutesRaw := strings.TrimSpace(r.PostFormValue("minutes"))
+	reason := strings.TrimSpace(r.PostFormValue("reason"))
+	echo := page{PauseMinutes: minutesRaw, PauseNote: reason}
+
+	minutes, ok := parseMinutes(minutesRaw)
+	if !ok {
+		u.renderDashboard(w, r, http.StatusBadRequest, withError(echo, minutesHint))
+		return
+	}
+
+	endsAt := time.Now().Add(time.Duration(minutes) * time.Minute)
+	if err := u.st.SetKillSwitch(true, &endsAt, reason); err != nil {
+		u.fail(w, r, err)
+		return
+	}
+	u.applyNow(r.Context())
+	http.Redirect(w, r, "/", http.StatusSeeOther)
+}
+
+// killSwitchResume turns the kill switch off.
+func (u *UI) killSwitchResume(w http.ResponseWriter, r *http.Request) {
+	if err := u.st.SetKillSwitch(false, nil, ""); err != nil {
+		u.fail(w, r, err)
+		return
+	}
+	u.applyNow(r.Context())
+	http.Redirect(w, r, "/", http.StatusSeeOther)
+}
+
+// profilePause creates a temporary "pause" override for one profile.
+func (u *UI) profilePause(w http.ResponseWriter, r *http.Request) {
+	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	if err != nil {
+		u.renderProfiles(w, r, http.StatusBadRequest, page{Error: "Unknown profile."})
+		return
+	}
+	if _, err := u.st.GetProfile(id); errors.Is(err, store.ErrNotFound) {
+		u.renderProfiles(w, r, http.StatusNotFound, page{Error: "That profile no longer exists."})
+		return
+	} else if err != nil {
+		u.fail(w, r, err)
+		return
+	}
+
+	minutes, ok := parseMinutes(r.PostFormValue("minutes"))
+	if !ok {
+		u.renderProfiles(w, r, http.StatusBadRequest, withError(page{}, minutesHint))
+		return
+	}
+
+	now := time.Now()
+	ov := &store.Override{
+		ProfileID: id,
+		Kind:      "pause",
+		StartsAt:  now,
+		EndsAt:    now.Add(time.Duration(minutes) * time.Minute),
+		Note:      strings.TrimSpace(r.PostFormValue("note")),
+	}
+	if err := u.st.CreateOverride(ov); err != nil {
+		u.fail(w, r, err)
+		return
+	}
+	u.applyNow(r.Context())
+	http.Redirect(w, r, "/profiles", http.StatusSeeOther)
+}
+
+// profileResume cancels whatever override is in force for a profile.
+func (u *UI) profileResume(w http.ResponseWriter, r *http.Request) {
+	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	if err != nil {
+		u.renderProfiles(w, r, http.StatusBadRequest, page{Error: "Unknown profile."})
+		return
+	}
+	ov, err := u.st.GetActiveOverride(id, time.Now())
+	if errors.Is(err, store.ErrNotFound) || (err == nil && ov == nil) {
+		u.renderProfiles(w, r, http.StatusConflict, withError(page{}, "That profile is not paused right now."))
+		return
+	} else if err != nil {
+		u.fail(w, r, err)
+		return
+	}
+	if err := u.st.CancelOverride(ov.ID); err != nil {
+		u.fail(w, r, err)
+		return
+	}
+	u.applyNow(r.Context())
+	http.Redirect(w, r, "/profiles", http.StatusSeeOther)
+}
+
+// ---------- schedule editor (admin only) ----------
+
+// scheduleRow is one editable day + window line. A row with no times is ignored on save,
+// and Day == -1 marks a row the user has not filled in yet.
+type scheduleRow struct {
+	Day   int
+	Start string
+	End   string
+}
+
+// blankScheduleRows is how many empty lines the editor appends so a profile with no
+// windows (or an extra window) can be filled in without JavaScript.
+const blankScheduleRows = 2
+
+func (u *UI) schedulePage(w http.ResponseWriter, r *http.Request) {
+	u.renderSchedule(w, r, http.StatusOK, page{})
+}
+
+// renderSchedule loads the profile and its windows (or the rows the user just submitted,
+// on a rejected save) and renders the weekly editor.
+func (u *UI) renderSchedule(w http.ResponseWriter, r *http.Request, status int, p page) {
+	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	if err != nil {
+		u.renderProfiles(w, r, http.StatusBadRequest, page{Error: "Unknown profile."})
+		return
+	}
+	prof, err := u.st.GetProfile(id)
+	if errors.Is(err, store.ErrNotFound) {
+		u.renderProfiles(w, r, http.StatusNotFound, page{Error: "That profile no longer exists."})
+		return
+	} else if err != nil {
+		u.fail(w, r, err)
+		return
+	}
+
+	rows := p.ScheduleRows
+	if rows == nil {
+		windows, err := u.st.ListScheduleWindows(id)
+		if err != nil {
+			u.fail(w, r, err)
+			return
+		}
+		for _, w := range windows {
+			rows = append(rows, scheduleRow{Day: w.DayOfWeek, Start: w.StartTime, End: w.EndTime})
+		}
+		for i := 0; i < blankScheduleRows; i++ {
+			rows = append(rows, scheduleRow{Day: -1})
+		}
+	}
+
+	p.ScheduleProfileID = prof.ID
+	p.ScheduleProfileName = prof.Name
+	p.ScheduleRows = rows
+	if p.Title == "" {
+		p.Title = "Schedule · " + prof.Name
+	}
+	p.Nav = "profiles"
+	u.render(w, r, status, "schedule", p)
+}
+
+// profileScheduleSave replaces every window for a profile from the grid. Rows with both
+// times blank are dropped, so saving an empty grid means "blocked always".
+func (u *UI) profileScheduleSave(w http.ResponseWriter, r *http.Request) {
+	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	if err != nil {
+		u.renderProfiles(w, r, http.StatusBadRequest, page{Error: "Unknown profile."})
+		return
+	}
+	if _, err := u.st.GetProfile(id); errors.Is(err, store.ErrNotFound) {
+		u.renderProfiles(w, r, http.StatusNotFound, page{Error: "That profile no longer exists."})
+		return
+	} else if err != nil {
+		u.fail(w, r, err)
+		return
+	}
+
+	days := r.PostForm["schedule_day"]
+	starts := r.PostForm["schedule_start"]
+	ends := r.PostForm["schedule_end"]
+
+	echo := make([]scheduleRow, 0, len(days))
+	var windows []store.ScheduleWindow
+	for i := range days {
+		start := strings.TrimSpace(nth(starts, i))
+		end := strings.TrimSpace(nth(ends, i))
+		day := strings.TrimSpace(nth(days, i))
+		row := scheduleRow{Day: -1, Start: start, End: end}
+		if day != "" {
+			if d, err := strconv.Atoi(day); err == nil {
+				row.Day = d
+			}
+		}
+		echo = append(echo, row)
+
+		if start == "" && end == "" {
+			continue // an untouched line
+		}
+		if row.Day < 0 || start == "" || end == "" {
+			u.renderSchedule(w, r, http.StatusBadRequest, withError(page{ScheduleRows: echo},
+				"Each window needs a day, a start time and an end time."))
+			return
+		}
+		if !hhmmValue(start) || !hhmmValue(end) {
+			u.renderSchedule(w, r, http.StatusBadRequest, withError(page{ScheduleRows: echo},
+				"Times must look like 06:00 (HH:MM)."))
+			return
+		}
+		if start == end {
+			u.renderSchedule(w, r, http.StatusBadRequest, withError(page{ScheduleRows: echo},
+				"A window needs two different times - leave the line empty to drop it."))
+			return
+		}
+		windows = append(windows, store.ScheduleWindow{ProfileID: id, DayOfWeek: row.Day, StartTime: start, EndTime: end})
+	}
+
+	if err := u.st.ReplaceScheduleWindows(id, windows); err != nil {
+		u.fail(w, r, err)
+		return
+	}
+	u.applyNow(r.Context())
+	http.Redirect(w, r, "/profiles", http.StatusSeeOther)
+}
+
+// nth returns field[i] or "" when the form omitted it (a partially submitted grid).
+func nth(field []string, i int) string {
+	if i < len(field) {
+		return field[i]
+	}
+	return ""
+}
+
+// hhmmValue reports whether s is a plain "HH:MM" in 00:00-23:59.
+func hhmmValue(s string) bool {
+	if len(s) != 5 || s[2] != ':' {
+		return false
+	}
+	h, err1 := strconv.Atoi(s[0:2])
+	m, err2 := strconv.Atoi(s[3:5])
+	return err1 == nil && err2 == nil && h >= 0 && h <= 23 && m >= 0 && m <= 59
+}
+
 func (u *UI) usersPage(w http.ResponseWriter, r *http.Request) {
 	u.renderUsers(w, r, http.StatusOK, page{})
 }
@@ -1200,6 +1491,12 @@ type page struct {
 	Kill   *store.KillSwitch
 	Alerts []store.AlertedEvent
 
+	// KillEnds is the kill switch's expiry as a wall-clock "15:04" string, and
+	// PauseMinutes/PauseNote echo a rejected kill-switch form.
+	KillEnds     string
+	PauseMinutes string
+	PauseNote    string
+
 	Profiles     []profileRow
 	Devices      []deviceRow
 	Users        []userRow
@@ -1238,6 +1535,11 @@ type page struct {
 	AddProfileCustomBlocked string
 	AddProfileCustomAllowed string
 
+	// Schedule editor: the profile being edited and one row per day/window line.
+	ScheduleProfileID   int64
+	ScheduleProfileName string
+	ScheduleRows        []scheduleRow
+
 	// Values echoed back into the "add device" form after a rejected submission.
 	AddName      string
 	AddIP        string
@@ -1268,6 +1570,11 @@ type profileRow struct {
 	CustomAllowed  []string
 	Schedule       string
 	DeviceCount    int
+
+	// ActiveOverride is set when a temporary override ("pause for an hour") is in
+	// force; OverrideID names it so the page can offer "Resume now".
+	ActiveOverride string
+	OverrideID     int64
 }
 
 type deviceRow struct {
@@ -1312,7 +1619,7 @@ func (u *UI) profileRows(now time.Time) ([]profileRow, int, error) {
 	rows := make([]profileRow, 0, len(profiles))
 	blocking := 0
 	for _, p := range profiles {
-		blockingNow, _, err := u.sched.ComputeProfileState(p, now)
+		blockingNow, ov, err := u.sched.ComputeProfileState(p, now)
 		if err != nil {
 			return nil, 0, err
 		}
@@ -1341,6 +1648,10 @@ func (u *UI) profileRows(now time.Time) ([]profileRow, int, error) {
 			CustomAllowed:  p.CustomAllowedDomains,
 			Schedule:       scheduleSummary(windows),
 			DeviceCount:    deviceCount[p.ID],
+		}
+		if ov != nil {
+			row.OverrideID = ov.ID
+			row.ActiveOverride = "paused until " + ov.EndsAt.Local().Format("15:04")
 		}
 		for _, e := range bl {
 			row.Blocklists = append(row.Blocklists, e.Key)
@@ -1386,7 +1697,11 @@ func scheduleSummary(windows []store.ScheduleWindow) string {
 				names = append(names, dayName[d])
 			}
 		}
-		parts = append(parts, strings.Join(names, ",")+" "+k.start+"-"+k.end)
+		window := k.start + "-" + k.end
+		if k.start > k.end {
+			window += "+1" // wraps midnight into the next day
+		}
+		parts = append(parts, strings.Join(names, ",")+" "+window)
 	}
 	return strings.Join(parts, "; ")
 }

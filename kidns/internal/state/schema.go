@@ -264,7 +264,8 @@ func validURL(s string) bool {
 	return err == nil && (u.Scheme == "http" || u.Scheme == "https") && u.Host != ""
 }
 
-// validAllow parses an "HH:MM-HH:MM" allow window.
+// validAllow parses an "HH:MM-HH:MM" allow window. The two ends must differ; a start
+// after the end is fine and means the window wraps midnight (21:00-06:00).
 func validAllow(s string) bool {
 	parts := strings.Split(s, "-")
 	if len(parts) != 2 {
@@ -274,7 +275,7 @@ func validAllow(s string) bool {
 	if !hhmm(start) || !hhmm(end) {
 		return false
 	}
-	return start < end
+	return start != end
 }
 
 func hhmm(s string) bool {
@@ -349,7 +350,7 @@ func Validate(d *Document) error {
 				}
 			}
 			if !validAllow(w.Allow) {
-				return fmt.Errorf("profile %q has an invalid allow window %q (want HH:MM-HH:MM with start < end)", p.Name, w.Allow)
+				return fmt.Errorf("profile %q has an invalid allow window %q (want HH:MM-HH:MM with the two ends different; start after end wraps midnight)", p.Name, w.Allow)
 			}
 		}
 	}

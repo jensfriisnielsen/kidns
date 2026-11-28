@@ -1,0 +1,31 @@
+{{define "content"}}
+<h1>Schedule · {{.ScheduleProfileName}}</h1>
+<p class="muted">Windows are periods when blocking is <strong>off</strong> for this profile. A window whose start is later than its end wraps past midnight (e.g. 21:00&ndash;06:00 covers the evening and the next morning). No windows at all means blocked always.</p>
+<p><a href="/profiles">&larr; back to profiles</a></p>
+
+{{if .CanEdit}}
+<form method="post" action="/profiles/{{.ScheduleProfileID}}/schedule" class="stack">
+  <input type="hidden" name="csrf" value="{{.CSRF}}">
+  <table class="grid">
+    <thead><tr><th>Day</th><th>Blocking off from</th><th>until</th></tr></thead>
+    <tbody>
+    {{range .ScheduleRows}}
+      <tr>
+        <td>
+          <select name="schedule_day">
+            {{range dayOptions .Day}}<option value="{{.Value}}"{{if .Selected}} selected{{end}}>{{.Label}}</option>{{end}}
+          </select>
+        </td>
+        <td><input type="time" name="schedule_start" value="{{.Start}}"></td>
+        <td><input type="time" name="schedule_end" value="{{.End}}"></td>
+      </tr>
+    {{end}}
+    </tbody>
+  </table>
+  <p class="muted">Leave a line's day as &mdash; (or both times empty) to drop it.</p>
+  <button type="submit">Save schedule</button>
+</form>
+{{else}}
+<p class="muted">You need an administrator account to change the schedule.</p>
+{{end}}
+{{end}}

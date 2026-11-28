@@ -84,6 +84,9 @@ details summary { cursor: pointer; color: var(--accent); font-size: 0.9rem; }
 details form { margin-top: 0.5rem; }
 details button.danger { font-size: 0.85rem; padding: 0.25rem 0.6rem; }
 
+table.grid input, table.grid select { width: 100%; }
+table.grid td { padding: 0.35rem 0.4rem; }
+
 .centered { display: flex; align-items: center; justify-content: center; min-height: 100vh; }
 .button { display: block; text-align: center; background: var(--accent); color: #fff; padding: 0.5rem 0.9rem; border-radius: 8px; text-decoration: none; }
 .sep { border: 0; border-top: 1px solid var(--line); margin: 1rem 0; }

@@ -62,6 +62,23 @@
   </dl>
 
   {{if $.CanEdit}}
+  <p><a href="/profiles/{{.ID}}/schedule">Edit schedule</a></p>
+  {{if .OverrideID}}
+  <form method="post" action="/profiles/{{.ID}}/resume" class="inline">
+    <input type="hidden" name="csrf" value="{{$.CSRF}}">
+    <span class="pill">{{.ActiveOverride}}</span>
+    <button type="submit">Resume now</button>
+  </form>
+  {{else}}
+  <form method="post" action="/profiles/{{.ID}}/pause" class="inline">
+    <input type="hidden" name="csrf" value="{{$.CSRF}}">
+    <label class="check">Pause for <input type="number" name="minutes" min="1" max="10080" value="60" style="width:5.5rem"> min</label>
+    <button type="submit">Pause</button>
+  </form>
+  {{end}}
+  {{end}}
+
+  {{if $.CanEdit}}
   <details{{if eq .ID $.ProfileEditID}} open{{end}}>
     <summary>Edit</summary>
     {{$ids := .BlocklistIDs}}{{$aids := .AllowlistIDs}}

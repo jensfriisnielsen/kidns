@@ -883,3 +883,323 @@ func TestProfilesPageHidesWriteControlsFromNonAdmins(t *testing.T) {
 		t.Fatalf("non-admin page should still list profiles")
 	}
 }
+
+func TestScheduleSummaryMarksOvernightWindows(t *testing.T) {
+	got := scheduleSummary([]store.ScheduleWindow{
+		{DayOfWeek: 1, StartTime: "21:00", EndTime: "06:00"},
+		{DayOfWeek: 2, StartTime: "21:00", EndTime: "06:00"},
+		{DayOfWeek: 3, StartTime: "06:00", EndTime: "21:00"},
+	})
+	want := "wed 06:00-21:00; mon,tue 21:00-06:00+1"
+	if got != want {
+		t.Fatalf("summary = %q, want %q", got, want)
+	}
+}
+
+func TestAdminEditsProfileSchedule(t *testing.T) {
+	f := newFixture(t)
+	cookie, csrf := adminLogin(t, f)
+
+	rec := postAs(f.ui, "/profiles/"+strconv.FormatInt(f.p.ID, 10)+"/schedule", url.Values{
+		"csrf":           {csrf},
+		"schedule_day":   {"1", "", "6"},
+		"schedule_start": {"21:00", "", "07:00"},
+		"schedule_end":   {"06:00", "", "22:30"},
+	}, cookie)
+	if rec.Code != http.StatusSeeOther || rec.Header().Get("Location") != "/profiles" {
+		t.Fatalf("save schedule: code=%d location=%q, want 303 /profiles", rec.Code, rec.Header().Get("Location"))
+	}
+
+	windows, err := f.st.ListScheduleWindows(f.p.ID)
+	if err != nil {
+		t.Fatalf("list windows: %v", err)
+	}
+	if len(windows) != 2 {
+		t.Fatalf("windows = %v, want 2 (the blank line must be dropped)", windows)
+	}
+	// Monday's window wraps midnight; Saturday's does not.
+	byDay := map[int]store.ScheduleWindow{}
+	for _, w := range windows {
+		byDay[w.DayOfWeek] = w
+	}
+	if w := byDay[1]; w.StartTime != "21:00" || w.EndTime != "06:00" {
+		t.Fatalf("monday window = %+v, want 21:00-06:00", w)
+	}
+	if w := byDay[6]; w.StartTime != "07:00" || w.EndTime != "22:30" {
+		t.Fatalf("saturday window = %+v, want 07:00-22:30", w)
+	}
+}
+
+func TestScheduleSavedEmptyMeansBlockedAlways(t *testing.T) {
+	f := newFixture(t)
+	cookie, csrf := adminLogin(t, f)
+
+	rec := postAs(f.ui, "/profiles/"+strconv.FormatInt(f.p.ID, 10)+"/schedule",
+		url.Values{"csrf": {csrf}, "schedule_day": {"", ""}, "schedule_start": {"", ""}, "schedule_end": {"", ""}}, cookie)
+	if rec.Code != http.StatusSeeOther {
+		t.Fatalf("empty save: code=%d, want 303", rec.Code)
+	}
+	if windows, _ := f.st.ListScheduleWindows(f.p.ID); len(windows) != 0 {
+		t.Fatalf("windows = %v, want none", windows)
+	}
+}
+
+func TestScheduleRejectsPartialAndZeroLengthRows(t *testing.T) {
+	f := newFixture(t)
+	cookie, csrf := adminLogin(t, f)
+	path := "/profiles/" + strconv.FormatInt(f.p.ID, 10) + "/schedule"
+	before, _ := f.st.ListScheduleWindows(f.p.ID)
+
+	cases := []struct {
+		name string
+		form url.Values
+		want string
+	}{
+		{"times without a day", url.Values{"schedule_day": {""}, "schedule_start": {"06:00"}, "schedule_end": {"21:00"}}, "needs a day"},
+		{"day without both times", url.Values{"schedule_day": {"1"}, "schedule_start": {"06:00"}, "schedule_end": {""}}, "needs a day"},
+		{"unparseable time", url.Values{"schedule_day": {"1"}, "schedule_start": {"6am"}, "schedule_end": {"21:00"}}, "HH:MM"},
+		{"zero-length window", url.Values{"schedule_day": {"1"}, "schedule_start": {"06:00"}, "schedule_end": {"06:00"}}, "two different times"},
+	}
+	for _, tc := range cases {
+		form := tc.form
+		form.Set("csrf", csrf)
+		rec := postAs(f.ui, path, form, cookie)
+		if rec.Code != http.StatusBadRequest {
+			t.Fatalf("%s: code=%d, want 400", tc.name, rec.Code)
+		}
+		if !strings.Contains(rec.Body.String(), tc.want) {
+			t.Fatalf("%s: expected %q in the banner", tc.name, tc.want)
+		}
+	}
+	after, _ := f.st.ListScheduleWindows(f.p.ID)
+	if len(after) != len(before) {
+		t.Fatalf("a rejected save changed the windows: %v -> %v", before, after)
+	}
+}
+
+func TestNonAdminCannotSaveScheduleOrSeeTheEditor(t *testing.T) {
+	f := newFixture(t)
+	cookie, csrf := userLogin(t, f)
+	path := "/profiles/" + strconv.FormatInt(f.p.ID, 10) + "/schedule"
+	before, _ := f.st.ListScheduleWindows(f.p.ID)
+
+	rec := postAs(f.ui, path, url.Values{"csrf": {csrf}, "schedule_day": {"1"}, "schedule_start": {"00:00"}, "schedule_end": {"23:59"}}, cookie)
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("non-admin save: code=%d, want 403", rec.Code)
+	}
+	after, _ := f.st.ListScheduleWindows(f.p.ID)
+	if len(after) != len(before) {
+		t.Fatal("non-admin changed the schedule")
+	}
+
+	body := getAs(f.ui, path, cookie).Body.String()
+	if strings.Contains(body, `name="csrf"`) || strings.Contains(body, "Save schedule") {
+		t.Fatal("the non-admin schedule page leaked the write controls")
+	}
+	if !strings.Contains(body, "administrator") {
+		t.Fatal("the non-admin schedule page should explain the refusal")
+	}
+}
+
+func TestScheduleWriteRejectedWithoutCSRF(t *testing.T) {
+	f := newFixture(t)
+	cookie, _ := adminLogin(t, f)
+	before, _ := f.st.ListScheduleWindows(f.p.ID)
+
+	rec := postAs(f.ui, "/profiles/"+strconv.FormatInt(f.p.ID, 10)+"/schedule",
+		url.Values{"schedule_day": {"1"}, "schedule_start": {"00:00"}, "schedule_end": {"04:00"}}, cookie)
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("missing CSRF: code=%d, want 403", rec.Code)
+	}
+	after, _ := f.st.ListScheduleWindows(f.p.ID)
+	if len(after) != len(before) {
+		t.Fatal("a CSRF-less save changed the schedule")
+	}
+}
+
+func TestProfilesPageLinksToTheScheduleEditorForAdmins(t *testing.T) {
+	f := newFixture(t)
+
+	adminCookie, _ := adminLogin(t, f)
+	body := getAs(f.ui, "/profiles", adminCookie).Body.String()
+	if !strings.Contains(body, "/profiles/"+strconv.FormatInt(f.p.ID, 10)+"/schedule") {
+		t.Fatal("admin profiles page should link to the schedule editor")
+	}
+
+	userCookie, _ := userLogin(t, f)
+	ubody := getAs(f.ui, "/profiles", userCookie).Body.String()
+	if strings.Contains(ubody, "/schedule") {
+		t.Fatal("non-admin profiles page should not link to the schedule editor")
+	}
+}
+
+func TestAdminPausesEverythingThenResumes(t *testing.T) {
+	f := newFixture(t)
+	cookie, csrf := adminLogin(t, f)
+
+	rec := postAs(f.ui, "/killswitch", url.Values{"csrf": {csrf}, "minutes": {"30"}, "reason": {"movie night"}}, cookie)
+	if rec.Code != http.StatusSeeOther || rec.Header().Get("Location") != "/" {
+		t.Fatalf("kill switch: code=%d location=%q, want 303 /", rec.Code, rec.Header().Get("Location"))
+	}
+	ks, err := f.st.GetKillSwitch()
+	if err != nil {
+		t.Fatalf("get kill switch: %v", err)
+	}
+	if !ks.Active || ks.Reason != "movie night" {
+		t.Fatalf("kill switch = %+v, want active with the reason", ks)
+	}
+	if ks.EndsAt == nil || time.Until(*ks.EndsAt) < 25*time.Minute {
+		t.Fatalf("kill switch ends at %v, want ~30 minutes out", ks.EndsAt)
+	}
+
+	rec = postAs(f.ui, "/killswitch/resume", url.Values{"csrf": {csrf}}, cookie)
+	if rec.Code != http.StatusSeeOther {
+		t.Fatalf("resume: code=%d, want 303", rec.Code)
+	}
+	if ks, _ := f.st.GetKillSwitch(); ks.Active {
+		t.Fatal("kill switch still active after resume")
+	}
+}
+
+func TestKillSwitchRejectsBadMinutes(t *testing.T) {
+	f := newFixture(t)
+	cookie, csrf := adminLogin(t, f)
+
+	for _, minutes := range []string{"", "0", "-5", "abc", "99999"} {
+		rec := postAs(f.ui, "/killswitch", url.Values{"csrf": {csrf}, "minutes": {minutes}}, cookie)
+		if rec.Code != http.StatusBadRequest {
+			t.Fatalf("minutes=%q: code=%d, want 400", minutes, rec.Code)
+		}
+		if !strings.Contains(rec.Body.String(), "minutes between") {
+			t.Fatalf("minutes=%q: expected the minutes hint in the banner", minutes)
+		}
+	}
+	if ks, _ := f.st.GetKillSwitch(); ks.Active {
+		t.Fatal("a rejected kill switch activated it anyway")
+	}
+}
+
+func TestAdminPausesOneProfileThenResumes(t *testing.T) {
+	f := newFixture(t)
+	cookie, csrf := adminLogin(t, f)
+	path := "/profiles/" + strconv.FormatInt(f.p.ID, 10)
+	before := time.Now()
+
+	rec := postAs(f.ui, path+"/pause", url.Values{"csrf": {csrf}, "minutes": {"45"}, "note": {"homework"}}, cookie)
+	if rec.Code != http.StatusSeeOther || rec.Header().Get("Location") != "/profiles" {
+		t.Fatalf("pause: code=%d location=%q, want 303 /profiles", rec.Code, rec.Header().Get("Location"))
+	}
+	ov, err := f.st.GetActiveOverride(f.p.ID, before.Add(time.Minute))
+	if err != nil {
+		t.Fatalf("active override: %v", err)
+	}
+	if ov.Kind != "pause" || ov.Note != "homework" {
+		t.Fatalf("override = %+v, want a pause with the note", ov)
+	}
+	if time.Until(ov.EndsAt) < 40*time.Minute {
+		t.Fatalf("override ends at %v, want ~45 minutes out", ov.EndsAt)
+	}
+	// While paused the profile is not blocking, even outside a window.
+	body := getAs(f.ui, "/profiles", cookie).Body.String()
+	if !strings.Contains(body, "paused until") || !strings.Contains(body, "Resume now") {
+		t.Fatal("the profiles page should offer 'Resume now' while a pause is in force")
+	}
+
+	rec = postAs(f.ui, path+"/resume", url.Values{"csrf": {csrf}}, cookie)
+	if rec.Code != http.StatusSeeOther {
+		t.Fatalf("resume: code=%d, want 303", rec.Code)
+	}
+	if ov, _ := f.st.GetActiveOverride(f.p.ID, time.Now()); ov != nil {
+		t.Fatalf("override still active after resume: %+v", ov)
+	}
+}
+
+func TestProfileResumeWithoutAPauseIsRejected(t *testing.T) {
+	f := newFixture(t)
+	cookie, csrf := adminLogin(t, f)
+
+	rec := postAs(f.ui, "/profiles/"+strconv.FormatInt(f.p.ID, 10)+"/resume", url.Values{"csrf": {csrf}}, cookie)
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("resume with nothing paused: code=%d, want 409", rec.Code)
+	}
+	if !strings.Contains(rec.Body.String(), "not paused") {
+		t.Fatal("expected a 'not paused' banner")
+	}
+}
+
+func TestPauseRejectsBadMinutes(t *testing.T) {
+	f := newFixture(t)
+	cookie, csrf := adminLogin(t, f)
+
+	rec := postAs(f.ui, "/profiles/"+strconv.FormatInt(f.p.ID, 10)+"/pause",
+		url.Values{"csrf": {csrf}, "minutes": {"99999"}}, cookie)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("code=%d, want 400", rec.Code)
+	}
+	if ov, _ := f.st.GetActiveOverride(f.p.ID, time.Now()); ov != nil {
+		t.Fatal("a rejected pause created an override")
+	}
+}
+
+func TestNonAdminCannotUseTheKillSwitchOrPause(t *testing.T) {
+	f := newFixture(t)
+	cookie, csrf := userLogin(t, f) // lea is a plain user
+	id := strconv.FormatInt(f.p.ID, 10)
+
+	for _, tc := range []struct {
+		path string
+		form url.Values
+	}{
+		{"/killswitch", url.Values{"csrf": {csrf}, "minutes": {"30"}}},
+		{"/killswitch/resume", url.Values{"csrf": {csrf}}},
+		{"/profiles/" + id + "/pause", url.Values{"csrf": {csrf}, "minutes": {"30"}}},
+		{"/profiles/" + id + "/resume", url.Values{"csrf": {csrf}}},
+	} {
+		if rec := postAs(f.ui, tc.path, tc.form, cookie); rec.Code != http.StatusForbidden {
+			t.Fatalf("non-admin %s: code=%d, want 403", tc.path, rec.Code)
+		}
+	}
+	if ks, _ := f.st.GetKillSwitch(); ks.Active {
+		t.Fatal("non-admin activated the kill switch")
+	}
+	if ov, _ := f.st.GetActiveOverride(f.p.ID, time.Now()); ov != nil {
+		t.Fatal("non-admin paused a profile")
+	}
+}
+
+func TestKillSwitchWritesRejectMissingCSRF(t *testing.T) {
+	f := newFixture(t)
+	cookie, _ := adminLogin(t, f)
+
+	for _, tc := range []struct {
+		path string
+		form url.Values
+	}{
+		{"/killswitch", url.Values{"minutes": {"30"}}},
+		{"/killswitch", url.Values{"csrf": {"nope"}, "minutes": {"30"}}},
+		{"/profiles/" + strconv.FormatInt(f.p.ID, 10) + "/pause", url.Values{"minutes": {"30"}}},
+	} {
+		if rec := postAs(f.ui, tc.path, tc.form, cookie); rec.Code != http.StatusForbidden {
+			t.Fatalf("%s without a valid token: code=%d, want 403", tc.path, rec.Code)
+		}
+	}
+	if ks, _ := f.st.GetKillSwitch(); ks.Active {
+		t.Fatal("a CSRF-less write activated the kill switch")
+	}
+}
+
+func TestDashboardShowsTheKillSwitchOnlyToAdmins(t *testing.T) {
+	f := newFixture(t)
+
+	adminCookie, _ := adminLogin(t, f)
+	body := getAs(f.ui, "/", adminCookie).Body.String()
+	if !strings.Contains(body, "Kill switch") || !strings.Contains(body, `action="/killswitch"`) {
+		t.Fatal("admin overview should offer the kill switch")
+	}
+
+	userCookie, _ := userLogin(t, f)
+	ubody := getAs(f.ui, "/", userCookie).Body.String()
+	if strings.Contains(ubody, "Kill switch") || strings.Contains(ubody, "/killswitch") {
+		t.Fatal("non-admin overview leaked the kill switch")
+	}
+}
