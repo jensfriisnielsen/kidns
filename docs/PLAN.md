@@ -20,17 +20,16 @@ human, and the concrete next slices in order.
 | **Roles editable in the People page** (admin-only select + Save, per-session CSRF; default role `user`; a change lands on the person's next sign-in) | kidns `master` | `1accf46` |
 | **Modeled OIDC options** (`services.kidns-glue.oidc.*`, incl. `clientSecret` / `clientSecretFile` -> `GLUE_OIDC_CLIENT_SECRET` / `_PATH`) | kidns `master` | `272469a` |
 | mon: OIDC wired via the modeled options (thin `mon.kidnsOIDC.enable` gate + values; kidns input bumped) | friis/mon `master` | PR #38 (`07cbc7f`) |
+| **Profiles editable in the web UI** (create/edit/delete; name, description, unrestricted, ticked blocklists/allowlists, custom domains; admin-only + CSRF; slugged Technitium group fixed at creation; delete refused while devices are assigned) | kidns `master` | `cded9cf` |
+| **Weekly schedule editor** (`/profiles/{id}/schedule`; day + two times per line, blank lines dropped) **and overnight windows** (a start after the end now wraps midnight - lockstep change in the API validator, the state schema and `scheduler.inScheduleWindow`) | kidns `master` | `9416510` |
+| **Kill switch + temporary overrides in the UI** (overview form to pause everything for N minutes with a reason and resume; per-profile "pause for N minutes" / "resume now"; minutes capped at a week) | kidns `master` | `9416510` |
+| mon: kidns input bumped to the editing-UI rev (`c7d5945`) | friis/mon `master` | PR #47 (`e33657a`) |
 
-Everything above is on `master`, except the three editing slices below, which are
-committed on the local branch `feat/profiles-ui` and waiting for jaoa to push.
-
-### Committed locally, not pushed yet (branch `feat/profiles-ui`)
-
-| what | commit |
-| --- | --- |
-| **Profiles editable in the web UI** (create/edit/delete; name, description, unrestricted, ticked blocklists/allowlists, custom domains; admin-only + CSRF; slugged Technitium group fixed at creation; delete refused while devices are assigned) | `cded9cf` |
-| **Weekly schedule editor** (`/profiles/{id}/schedule`; day + two times per line, blank lines dropped) **and overnight windows** (a start after the end now wraps midnight - lockstep change in the API validator, the state schema and `scheduler.inScheduleWindow`) | `9416510` |
-| **Kill switch + temporary overrides** (overview form to pause everything for N minutes with a reason and resume; per-profile "pause for N minutes" / "resume now"; minutes capped at a week) | `9416510` |
+Everything above is on `master` in its repo. The three editing slices went in as kidns
+`c7d5945` (jaoa pushed and merged the `feat/profiles-ui` branch), and mon's kidns input is
+bumped on `friis/mon` master (PR #47, merged `e33657a`). **Nothing is sitting locally and
+nothing is blocked on a human** - mon swaps in the new binary on its next
+`system.autoUpgrade` run (hourly).
 
 ### SSO is now live in production
 
@@ -60,21 +59,23 @@ mapping, admin-by-group, no duplicate on re-login, rebinding refusal);
 2. ~~Decide the default profile for new SSO users~~ **DONE** - the top-level
    `services.kidns-glue.defaultProfile = "users"`; the shared password stays as
    break-glass.
-3. **Push and deploy the editing slices**: review `feat/profiles-ui` (`cded9cf`,
-   `9416510`), push, merge, then bump mon's kidns input and activate.
+3. ~~Merge PR #47 and activate mon~~ **MERGED** (`e33657a`). mon fetches mon master on
+   its hourly `system.autoUpgrade`, so the new kidns binary arrives by itself; a manual
+   `nixos-rebuild switch` only makes it sooner.
 
 ## Resume checklist (do these in order)
 
 ```bash
 # 0. toolchain (no system go; the devshell provides it)
 export PATH="$(nix develop ~/git/kidns -c sh -c 'echo $PATH'):/usr/bin:/bin"
-cd ~/git/kidns/kidns && go build ./... && go vet ./... && go test -count=1 ./...
+cd ~/git/kidns/kidns && go build ./... && go vet ./... && go test -count=1 ./... && nix build .#kidns
 
 # 1. push this document (a doc-only commit on top of the merged code)
 
-# 2. SSO is already on and live - no action needed. The next deployment is the editing
-#    slices: push the feat/profiles-ui branch, merge, then bump mon's kidns input and
-#    activate (hosts/mon/** changes need a NixOS activation, not just the CI rsync).
+# 2. Nothing is open. SSO is live, the editing slices are on kidns master (c7d5945), and
+#    mon's kidns input bump is merged (PR #47, e33657a). mon swaps in the new binary on
+#    its next hourly system.autoUpgrade - no manual step, and the CI rsync is irrelevant
+#    for a flake.lock change.
 ```
 
 ## Phase 3b — finish SSO on mon
@@ -128,7 +129,7 @@ this order, each independently deployable:
    at first provisioning (an existing user's role is never recomputed on later logins,
    so a UI change sticks). The admin/CSRF gates now render a shared `forbidden` page
    instead of the devices page.
-3. ~~**Profiles**~~ **DONE** (on `feat/profiles-ui`, `cded9cf`, not yet pushed): an
+3. ~~**Profiles**~~ **DONE** (kidns `master` `cded9cf`, in the `c7d5945` bump): an
    "Add a profile" form plus per-profile "Edit" (name, description, unrestricted,
    ticked named blocklists/allowlists, custom allow/block domains), admin-only and
    CSRF-protected, plain POST + 303 back to `/profiles` with typed values kept on a
@@ -136,14 +137,14 @@ this order, each independently deployable:
    never renamed afterwards; a same-slug name gets a `-2` suffix instead of adopting
    another profile's group. Deleting a profile is refused while devices still point at
    it, and best-effort removes the group from Advanced Blocking.
-4. ~~**Schedules**~~ **DONE** (on `feat/profiles-ui`, `9416510`): a weekly editor at
+4. ~~**Schedules**~~ **DONE** (kidns `master` `9416510`, in the `c7d5945` bump): a weekly editor at
    `/profiles/{id}/schedule` - one day select plus two time fields per line, blank lines
    dropped on save, so an empty grid means "blocked always". Overnight windows are now
    representable: **the store rule was relaxed** (decided with jaoa) so a start after the
    end wraps midnight, matching the API validator, the state-document validator and
    `scheduler.inScheduleWindow` (which also looks at the previous day's window in the
    small hours). `scheduleSummary` marks a wrapping window with `+1`.
-5. ~~**Kill switch + temporary overrides**~~ **DONE** (on `feat/profiles-ui`, `9416510`):
+5. ~~**Kill switch + temporary overrides**~~ **DONE** (kidns `master` `9416510`, in the `c7d5945` bump):
    the overview has a kill-switch form (pause all blocking for N minutes, optional
    reason, resume now) and each profile card has "pause for N minutes" / "resume now".
    Minutes are validated 1..10080 so a typo cannot pause forever.
