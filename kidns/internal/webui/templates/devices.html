@@ -28,7 +28,7 @@
             <form method="post" action="/devices" class="stack">
               <input type="hidden" name="csrf" value="{{$.CSRF}}">
               <input type="hidden" name="ip" value="{{.IP}}">
-              <label>Name<input name="name" placeholder="e.g. Lea's iPad" required></label>
+              <label>Name <span class="muted">(optional — defaults to the address)</span><input name="name" placeholder="e.g. Lea's iPad"></label>
               <label>Profile
                 <select name="profile_id">
                   <option value="">— none —</option>
@@ -56,8 +56,8 @@
   <h2>Add a device</h2>
   <form method="post" action="/devices" class="stack">
     <input type="hidden" name="csrf" value="{{.CSRF}}">
-    <label>Name
-      <input name="name" value="{{.AddName}}" placeholder="e.g. Lea's iPad" required>
+    <label>Name <span class="muted">(optional — defaults to the address)</span>
+      <input name="name" value="{{.AddName}}" placeholder="e.g. Lea's iPad">
     </label>
     <label>IP address
       <input name="ip" value="{{.AddIP}}" placeholder="e.g. 192.168.1.42" required>

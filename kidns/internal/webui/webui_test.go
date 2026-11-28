@@ -353,6 +353,38 @@ func TestDeviceWriteRejectedWithoutCSRF(t *testing.T) {
 	}
 }
 
+func TestDeviceNameIsOptionalAndUnique(t *testing.T) {
+	f := newFixture(t)
+	cookie, csrf := adminLogin(t, f)
+	ip := net.IPv4(10, 20, 30, 60).String()
+
+	// Name omitted: the device is stored under its address.
+	rec := postAs(f.ui, "/devices", url.Values{"csrf": {csrf}, "ip": {ip}}, cookie)
+	if rec.Code != http.StatusSeeOther {
+		t.Fatalf("create without a name: code=%d, want 303", rec.Code)
+	}
+	d, err := f.st.GetDeviceByIP(ip)
+	if err != nil {
+		t.Fatalf("device was not created: %v", err)
+	}
+	if d.Name != ip {
+		t.Fatalf("name = %q, want the ip %q", d.Name, ip)
+	}
+
+	// A duplicate name (case-insensitively) is refused with a banner.
+	other := net.IPv4(10, 20, 30, 61).String()
+	rec = postAs(f.ui, "/devices", url.Values{"csrf": {csrf}, "name": {"Lea iPad"}, "ip": {other}}, cookie)
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("duplicate name: code=%d, want 409", rec.Code)
+	}
+	if !strings.Contains(rec.Body.String(), "already exists") {
+		t.Fatalf("expected an 'already exists' banner")
+	}
+	if _, err := f.st.GetDeviceByIP(other); err == nil {
+		t.Fatal("a duplicate-name create still wrote a device")
+	}
+}
+
 func TestDuplicateIPIsRejectedWithABanner(t *testing.T) {
 	f := newFixture(t)
 	cookie, csrf := adminLogin(t, f)

@@ -835,8 +835,8 @@ func (u *UI) deviceCreate(w http.ResponseWriter, r *http.Request) {
 
 	echo := page{AddName: name, AddIP: ip, AddMAC: mac, AddOwner: owner, AddProfileID: profileID}
 	switch {
-	case name == "" || ip == "":
-		u.renderDevices(w, r, http.StatusBadRequest, withError(echo, "A device needs a name and an IP address."))
+	case ip == "":
+		u.renderDevices(w, r, http.StatusBadRequest, withError(echo, "A device needs an IP address."))
 		return
 	case net.ParseIP(ip) == nil:
 		u.renderDevices(w, r, http.StatusBadRequest, withError(echo, "That is not a valid IP address."))
@@ -857,17 +857,16 @@ func (u *UI) deviceCreate(w http.ResponseWriter, r *http.Request) {
 		group = profile.TechnitiumGroup
 	}
 
-	if _, err := u.st.GetDeviceByIP(ip); err == nil {
-		u.renderDevices(w, r, http.StatusConflict, withError(echo, fmt.Sprintf("A device with the address %s already exists.", ip)))
-		return
-	} else if !errors.Is(err, store.ErrNotFound) {
-		u.fail(w, r, err)
-		return
-	}
-
 	d := &store.Device{Name: name, IP: ip, MAC: mac, Owner: owner, ProfileID: profileID}
 	if err := u.st.CreateDevice(d); err != nil {
-		u.fail(w, r, err)
+		switch {
+		case errors.Is(err, store.ErrNameTaken):
+			u.renderDevices(w, r, http.StatusConflict, withError(echo, fmt.Sprintf("A device called %q already exists.", name)))
+		case errors.Is(err, store.ErrIPTaken):
+			u.renderDevices(w, r, http.StatusConflict, withError(echo, fmt.Sprintf("A device with the address %s already exists.", ip)))
+		default:
+			u.fail(w, r, err)
+		}
 		return
 	}
 	u.syncDevice(r.Context(), d.IP, group)
@@ -897,8 +896,8 @@ func (u *UI) deviceUpdate(w http.ResponseWriter, r *http.Request) {
 
 	echo := page{EditID: id, EditName: name, EditIP: ip, EditMAC: mac, EditOwner: owner, EditProfileID: profileID}
 	switch {
-	case name == "" || ip == "":
-		u.renderDevices(w, r, http.StatusBadRequest, withError(echo, "A device needs a name and an IP address."))
+	case ip == "":
+		u.renderDevices(w, r, http.StatusBadRequest, withError(echo, "A device needs an IP address."))
 		return
 	case net.ParseIP(ip) == nil:
 		u.renderDevices(w, r, http.StatusBadRequest, withError(echo, "That is not a valid IP address."))
@@ -919,20 +918,17 @@ func (u *UI) deviceUpdate(w http.ResponseWriter, r *http.Request) {
 		group = profile.TechnitiumGroup
 	}
 
-	if ip != d.IP {
-		if other, err := u.st.GetDeviceByIP(ip); err == nil && other.ID != id {
-			u.renderDevices(w, r, http.StatusConflict, withError(echo, fmt.Sprintf("Another device already uses the address %s.", ip)))
-			return
-		} else if err != nil && !errors.Is(err, store.ErrNotFound) {
-			u.fail(w, r, err)
-			return
-		}
-	}
-
 	oldIP := d.IP
 	d.Name, d.IP, d.MAC, d.Owner, d.ProfileID = name, ip, mac, owner, profileID
 	if err := u.st.UpdateDevice(d); err != nil {
-		u.fail(w, r, err)
+		switch {
+		case errors.Is(err, store.ErrNameTaken):
+			u.renderDevices(w, r, http.StatusConflict, withError(echo, fmt.Sprintf("A device called %q already exists.", name)))
+		case errors.Is(err, store.ErrIPTaken):
+			u.renderDevices(w, r, http.StatusConflict, withError(echo, fmt.Sprintf("Another device already uses the address %s.", ip)))
+		default:
+			u.fail(w, r, err)
+		}
 		return
 	}
 	if oldIP != ip {
