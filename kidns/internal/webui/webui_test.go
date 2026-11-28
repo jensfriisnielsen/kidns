@@ -1,6 +1,7 @@
 package webui
 
 import (
+	"encoding/json"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -8,6 +9,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -522,6 +524,124 @@ func TestDevicesPageHidesWriteControlsFromNonAdmins(t *testing.T) {
 	}
 	if !strings.Contains(ubody, "Lea iPad") {
 		t.Fatalf("non-admin page should still list devices")
+	}
+}
+
+// ---------- device discovery (query log) ----------
+
+// fakeQueryLog points the UI's Technitium client at a local server serving the given
+// query-log entries, and returns a counter of how often the log endpoint was hit.
+func fakeQueryLog(t *testing.T, f fixture, entries []technitium.LogEntry) *int32 {
+	t.Helper()
+	var hits int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/logs/query" {
+			http.NotFound(w, r)
+			return
+		}
+		atomic.AddInt32(&hits, 1)
+		type raw struct {
+			Timestamp    string `json:"timestamp"`
+			ClientIP     string `json:"clientIpAddress"`
+			QName        string `json:"qname"`
+			QType        string `json:"qtype"`
+			ResponseType string `json:"responseType"`
+		}
+		var out struct {
+			Status   string `json:"status"`
+			Response struct {
+				Entries []raw `json:"entries"`
+			} `json:"response"`
+		}
+		out.Status = "ok"
+		for _, e := range entries {
+			out.Response.Entries = append(out.Response.Entries, raw{
+				Timestamp:    e.Timestamp.UTC().Format(time.RFC3339),
+				ClientIP:     e.ClientIP,
+				QName:        e.QName,
+				QType:        e.QType,
+				ResponseType: "NoError",
+			})
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(out)
+	}))
+	t.Cleanup(srv.Close)
+	f.ui.tc = technitium.NewClient(srv.URL, "token", "app", "cls")
+	return &hits
+}
+
+// TestDevicesPageShowsDiscoveredClients: the admin page lists clients from the recent
+// query log, flags the ones no device owns, and leaves public addresses out.
+func TestDevicesPageShowsDiscoveredClients(t *testing.T) {
+	f := newFixture(t)
+	unknownAddr := net.IPv4(10, 20, 30, 50).String()
+	publicAddr := net.IPv4(203, 0, 113, 7).String()
+	now := time.Now()
+	fakeQueryLog(t, f, []technitium.LogEntry{
+		{Timestamp: now.Add(-2 * time.Minute), ClientIP: knownAddr, QName: "example.test", QType: "A"},
+		{Timestamp: now.Add(-1 * time.Minute), ClientIP: unknownAddr, QName: "example.test", QType: "AAAA"},
+		{Timestamp: now.Add(-1 * time.Minute), ClientIP: unknownAddr, QName: "other.test", QType: "A"},
+		{Timestamp: now.Add(-1 * time.Minute), ClientIP: publicAddr, QName: "example.test", QType: "A"},
+	})
+
+	cookie, _ := adminLogin(t, f)
+	body := getAs(f.ui, "/devices", cookie).Body.String()
+
+	for _, want := range []string{
+		"Seen on your network",
+		unknownAddr,
+		"not set up",
+		"Lea iPad",
+		`name="ip" value="` + unknownAddr + `"`,
+		`data-label="Queries">2<`,
+		`class="attention"`,
+	} {
+		if !strings.Contains(body, want) {
+			t.Fatalf("admin devices page missing %q", want)
+		}
+	}
+	if strings.Contains(body, publicAddr) {
+		t.Fatalf("a public address leaked into the discovery list")
+	}
+}
+
+// TestDevicesPageDiscoverySurvivesTechnitiumFailure: a broken query log must not take the
+// whole devices page down; the section renders a note instead.
+func TestDevicesPageDiscoverySurvivesTechnitiumFailure(t *testing.T) {
+	f := newFixture(t)
+	srv := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	srv.Close() // nothing is listening now
+	f.ui.tc = technitium.NewClient(srv.URL, "token", "app", "cls")
+
+	cookie, _ := adminLogin(t, f)
+	rec := getAs(f.ui, "/devices", cookie)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("devices page with a dead query log: code = %d, want 200", rec.Code)
+	}
+	if !strings.Contains(rec.Body.String(), "Could not read the query log") {
+		t.Fatalf("devices page should explain the missing query log")
+	}
+	if !strings.Contains(rec.Body.String(), "Lea iPad") {
+		t.Fatalf("the device table should still render")
+	}
+}
+
+// TestNonAdminDoesNotQueryTheLog: discovery is admin-only, so a plain user's page load
+// must not hit Technitium's log endpoint at all.
+func TestNonAdminDoesNotQueryTheLog(t *testing.T) {
+	f := newFixture(t)
+	hits := fakeQueryLog(t, f, []technitium.LogEntry{
+		{Timestamp: time.Now().Add(-time.Minute), ClientIP: knownAddr, QName: "example.test", QType: "A"},
+	})
+
+	cookie, _ := userLogin(t, f)
+	body := getAs(f.ui, "/devices", cookie).Body.String()
+	if strings.Contains(body, "Seen on your network") {
+		t.Fatalf("non-admin page leaked the discovery section")
+	}
+	if got := atomic.LoadInt32(hits); got != 0 {
+		t.Fatalf("non-admin page queried the query log %d times, want 0", got)
 	}
 }
 

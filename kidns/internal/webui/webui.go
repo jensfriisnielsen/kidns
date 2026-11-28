@@ -683,11 +683,94 @@ func (u *UI) renderDevices(w http.ResponseWriter, r *http.Request, status int, p
 	p.Devices = rows
 	p.ProfileOptions = profiles
 	p.People = people
+	if auth.IsAdmin(sessionFrom(r).Role) {
+		p.Discovered, p.DiscoverError = u.discoveredClients(r.Context(), devices, names)
+	}
 	if p.Title == "" {
 		p.Title = "Devices"
 	}
 	p.Nav = "devices"
 	u.render(w, r, status, "devices", p)
+}
+
+// discoverWindow is how far back "seen on your network" looks. A client that has not
+// asked for a name in a day is not really recently seen; and because the query-log API
+// has no cursor (one page of 1000 rows), QueryLogsNewest keeps the newest rows.
+const discoverWindow = 24 * time.Hour
+
+// discoveredClients aggregates the recent query log by client address, newest first,
+// with addresses no device owns at the top. Only addresses on our own networks count -
+// the same rule the login-time adoption uses. A Technitium hiccup never fails the page:
+// the section renders a note instead.
+func (u *UI) discoveredClients(ctx context.Context, devices []store.Device, profileNames map[int64]string) ([]discoveredRow, string) {
+	if u.tc == nil {
+		return nil, ""
+	}
+	ctx, cancel := context.WithTimeout(ctx, 4*time.Second)
+	defer cancel()
+
+	now := time.Now()
+	entries, err := u.tc.QueryLogsNewest(ctx, now.Add(-discoverWindow), now)
+	if err != nil {
+		log.Printf("webui: discovery: %v", err)
+		return nil, "Could not read the query log from Technitium just now."
+	}
+
+	deviceByIP := make(map[string]store.Device, len(devices))
+	for _, d := range devices {
+		deviceByIP[d.IP] = d
+	}
+
+	type seen struct {
+		last    time.Time
+		queries int
+	}
+	byIP := make(map[string]*seen)
+	for _, e := range entries {
+		ip := net.ParseIP(e.ClientIP)
+		if ip == nil || !netx.IsLAN(ip) {
+			continue
+		}
+		s := byIP[e.ClientIP]
+		if s == nil {
+			s = &seen{}
+			byIP[e.ClientIP] = s
+		}
+		s.queries++
+		if e.Timestamp.After(s.last) {
+			s.last = e.Timestamp
+		}
+	}
+
+	rows := make([]discoveredRow, 0, len(byIP))
+	for ip, s := range byIP {
+		row := discoveredRow{IP: ip, Seen: seenLabel(s.last, now), Queries: s.queries, last: s.last}
+		if d, ok := deviceByIP[ip]; ok {
+			row.Known = true
+			row.DeviceName = d.Name
+			row.Profile = profileNames[d.ProfileID]
+		}
+		rows = append(rows, row)
+	}
+	sort.Slice(rows, func(i, j int) bool {
+		if rows[i].Known != rows[j].Known {
+			return !rows[i].Known // unknowns first
+		}
+		return rows[i].last.After(rows[j].last)
+	})
+	return rows, ""
+}
+
+// seenLabel renders "last seen" as a clock time, adding the weekday when it was not
+// today. The sort above compares these strings, so keep the format zero-padded.
+func seenLabel(t, now time.Time) string {
+	if t.IsZero() {
+		return "—"
+	}
+	if t.Year() == now.Year() && t.YearDay() == now.YearDay() {
+		return t.Format("15:04")
+	}
+	return t.Format("Mon 15:04")
 }
 
 // withError sets the banner message on a page while keeping any echoed form values.
@@ -1504,6 +1587,12 @@ type page struct {
 	UserCount    int
 	BlockedCount int
 
+	// Discovered is the "seen on your network" list: clients in the recent query log,
+	// unknown ones first so they can be adopted. DiscoverError carries a note when the
+	// log could not be read (the rest of the page still renders).
+	Discovered    []discoveredRow
+	DiscoverError string
+
 	// CSRF is the per-session form token; CanEdit hides the write controls from
 	// non-admins. Both are filled in by render() for every page.
 	CSRF    string
@@ -1586,6 +1675,19 @@ type deviceRow struct {
 	ProfileID         int64
 	SelectedProfileID int64
 	Owner             string
+}
+
+// discoveredRow is one client address seen in the query log. Known is set when a device
+// already owns the address; the template only offers "Adopt" for the rest.
+type discoveredRow struct {
+	IP         string
+	Seen       string
+	Queries    int
+	Known      bool
+	DeviceName string
+	Profile    string
+
+	last time.Time // sort key only; the template shows Seen
 }
 
 type userRow struct {

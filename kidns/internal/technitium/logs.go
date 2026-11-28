@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"net/url"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -40,13 +41,25 @@ type rawLogResponse struct {
 
 // QueryLogs returns log entries with a timestamp in [start, end], newest last.
 func (c *Client) QueryLogs(ctx context.Context, start, end time.Time) ([]LogEntry, error) {
+	return c.queryLogs(ctx, start, end, false)
+}
+
+// QueryLogsNewest returns log entries in [start, end], newest first. The query-log API
+// caps a page at 1000 rows and has no cursor, so when a window may hold more than that,
+// newest-first is what keeps the recent activity - ascending order would fill the page
+// with the start of the window and hide everything since. The discovery view uses this.
+func (c *Client) QueryLogsNewest(ctx context.Context, start, end time.Time) ([]LogEntry, error) {
+	return c.queryLogs(ctx, start, end, true)
+}
+
+func (c *Client) queryLogs(ctx context.Context, start, end time.Time, descending bool) ([]LogEntry, error) {
 	q := url.Values{
 		"name":            {c.logAppName},
 		"classPath":       {c.logAppClassPath},
 		"start":           {start.UTC().Format(time.RFC3339)},
 		"end":             {end.UTC().Format(time.RFC3339)},
 		"entriesPerPage":  {"1000"},
-		"descendingOrder": {"false"},
+		"descendingOrder": {strconv.FormatBool(descending)},
 	}
 
 	var resp rawLogResponse

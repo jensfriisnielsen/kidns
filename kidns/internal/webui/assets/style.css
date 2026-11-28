@@ -46,6 +46,9 @@ table { width: 100%; border-collapse: collapse; background: var(--panel); border
 th, td { text-align: left; padding: 0.6rem 0.75rem; border-bottom: 1px solid var(--line); vertical-align: top; }
 th { font-size: 0.8rem; text-transform: uppercase; letter-spacing: 0.03em; color: var(--muted); font-weight: 600; }
 tr:last-child td { border-bottom: none; }
+/* A client in the query log that no device owns yet: warm tint so it reads as "act here". */
+tr.attention { background: #fffbeb; }
+tr.attention td:first-child { box-shadow: inset 3px 0 0 var(--warn); }
 
 .pill, .tag { display: inline-block; border-radius: 999px; font-size: 0.78rem; padding: 0.1rem 0.55rem; margin: 0 0.2rem 0.2rem 0; }
 .pill { background: #eef2ff; color: #3730a3; }

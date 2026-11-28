@@ -3,6 +3,55 @@
 <p class="muted">A device is matched to a profile by the IP address it uses on your network. A device that signs in can be added automatically.</p>
 
 {{if .CanEdit}}
+<section>
+  <h2>Seen on your network <span class="muted small">last 24 hours</span></h2>
+  {{if .DiscoverError}}
+  <p class="banner warn">{{.DiscoverError}}</p>
+  {{else if .Discovered}}
+  <table>
+    <thead><tr><th>Address</th><th>Last seen</th><th>Queries</th><th>Status</th><th>Adopt</th></tr></thead>
+    <tbody>
+    {{range .Discovered}}
+      <tr{{if not .Known}} class="attention"{{end}}>
+        <td data-label="Address">{{.IP}}</td>
+        <td data-label="Last seen">{{.Seen}}</td>
+        <td data-label="Queries">{{.Queries}}</td>
+        <td data-label="Status">
+          {{if .Known}}<span class="pill">{{.DeviceName}}</span>{{if .Profile}} <span class="muted small">{{.Profile}}</span>{{end}}
+          {{else}}<span class="pill on">not set up</span>{{end}}
+        </td>
+        <td data-label="Adopt">
+          {{if .Known}}<span class="muted">—</span>
+          {{else}}
+          <details>
+            <summary>Adopt</summary>
+            <form method="post" action="/devices" class="stack">
+              <input type="hidden" name="csrf" value="{{$.CSRF}}">
+              <input type="hidden" name="ip" value="{{.IP}}">
+              <label>Name<input name="name" placeholder="e.g. Lea's iPad" required></label>
+              <label>Profile
+                <select name="profile_id" required>
+                  <option value="">choose…</option>
+                  {{range $.ProfileOptions}}<option value="{{.ID}}">{{.Name}}</option>{{end}}
+                </select>
+              </label>
+              <label>Belongs to <span class="muted">(optional)</span>
+                <input name="owner" list="people" placeholder="(unassigned)">
+              </label>
+              <button type="submit">Add device</button>
+            </form>
+          </details>
+          {{end}}
+        </td>
+      </tr>
+    {{end}}
+    </tbody>
+  </table>
+  {{else}}
+  <p class="muted">No clients have asked for a name in the last 24 hours.</p>
+  {{end}}
+</section>
+
 <section class="profile">
   <h2>Add a device</h2>
   <form method="post" action="/devices" class="stack">
