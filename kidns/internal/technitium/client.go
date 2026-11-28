@@ -2,11 +2,10 @@
 // the glue service needs: reading/writing the "Advanced Blocking" app's config (per-group
 // policy), querying logs, and device IP->group mapping.
 //
-// TODO(verify): this client was written against documentation/source review, not a live
-// instance (no network/Technitium available in the environment it was written in).
-// Exact endpoint paths, parameter names, and response shapes should be checked against
-// https://github.com/TechnitiumSoftware/DnsServer/blob/master/APIDOCS.md and a real
-// running instance before depending on this in production.
+// The Advanced Blocking config shape (the {"response":{"config":"<json string>"}}
+// envelope, the required per-group keys, and the `networkGroupMap` client map) was
+// verified against a live Advanced Blocking 11.2.1 instance; see advancedblocking.go.
+// The remaining TODO(verify) notes below cover endpoints not yet exercised live.
 package technitium
 
 import (
@@ -51,11 +50,9 @@ func (c *Client) doJSON(ctx context.Context, method, path string, query url.Valu
 	if query == nil {
 		query = url.Values{}
 	}
-	// TODO(verify): Technitium's documented auth convention has varied across versions/
-	// summaries we found (a `?token=` query parameter historically, vs. an `Authorization:
-	// Bearer <token>` header in one doc summary). We send it as a query param here, which
-	// is the longer-standing convention; confirm against a live instance and switch to a
-	// header if that's what the running version actually expects.
+	// Auth is sent as the `token` query parameter. Confirmed against the live instance:
+	// the API accepts `?token=<apikey>` (this is Technitium's documented convention for
+	// the /api endpoints); an `Authorization: Bearer` header also works.
 	query.Set("token", c.token)
 
 	reqURL := c.baseURL + path + "?" + query.Encode()
@@ -120,8 +117,8 @@ type apiEnvelope struct {
 func checkStatus(raw json.RawMessage) error {
 	var env apiEnvelope
 	if err := json.Unmarshal(raw, &env); err != nil {
-		// Some endpoints (e.g. apps/config/get) return the app's own config directly,
-		// without the status envelope - that's fine, not every response has one.
+		// A response that is not the standard envelope (unparseable as an object) is
+		// passed through; the caller decodes what it needs.
 		return nil
 	}
 	if env.Status != "" && env.Status != "ok" {
