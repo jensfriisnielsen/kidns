@@ -186,6 +186,20 @@ func Load(args []string) (*Config, error) {
 		cfg.OIDCClientSecret = strings.TrimSpace(string(b))
 	}
 
+	// The Tailscale read token, same two forms: a literal on the environment, or a
+	// PATH (a file handed in via systemd LoadCredential) that wins so the token can
+	// stay off the process environment.
+	if v := os.Getenv("GLUE_TAILSCALE_API_TOKEN"); v != "" {
+		cfg.TailscaleAPIToken = v
+	}
+	if p := os.Getenv("GLUE_TAILSCALE_API_TOKEN_PATH"); p != "" {
+		b, err := os.ReadFile(p)
+		if err != nil {
+			return nil, fmt.Errorf("reading GLUE_TAILSCALE_API_TOKEN_PATH %q: %w", p, err)
+		}
+		cfg.TailscaleAPIToken = strings.TrimSpace(string(b))
+	}
+
 	if cfg.TechnitiumAPIToken == "" {
 		return nil, fmt.Errorf("no Technitium API token configured (set TECHNITIUM_API_TOKEN or put it in --credentials-file)")
 	}

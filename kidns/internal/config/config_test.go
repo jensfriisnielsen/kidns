@@ -20,6 +20,7 @@ func baseEnv(t *testing.T) {
 	// The Tailscale knobs are optional; clear any inherited value so the default
 	// cases below are deterministic.
 	os.Unsetenv("GLUE_TAILSCALE_API_TOKEN")
+	os.Unsetenv("GLUE_TAILSCALE_API_TOKEN_PATH")
 	os.Unsetenv("GLUE_TAILSCALE_TAILNET")
 }
 
@@ -112,5 +113,23 @@ func TestTailscaleKnobsReadFromEnvAndDefault(t *testing.T) {
 	}
 	if cfg.TailscaleTailnet != "example.ts.net" {
 		t.Fatalf("tailnet = %q, want example.ts.net", cfg.TailscaleTailnet)
+	}
+}
+
+// The file form (systemd LoadCredential) is the production path and wins over a
+// literal on the environment, so the token can stay off the process environment.
+func TestTailscaleTokenPathBeatsLiteralEnv(t *testing.T) {
+	baseEnv(t)
+	secret := filepath.Join(t.TempDir(), "tailscale-token")
+	writeFile(t, secret, "tok-from-file\n")
+	t.Setenv("GLUE_TAILSCALE_API_TOKEN", "tok-from-env")
+	t.Setenv("GLUE_TAILSCALE_API_TOKEN_PATH", secret)
+
+	cfg, err := Load(nil)
+	if err != nil {
+		t.Fatalf("load: %v", err)
+	}
+	if cfg.TailscaleAPIToken != "tok-from-file" {
+		t.Fatalf("token = %q, want tok-from-file (trailing newline trimmed)", cfg.TailscaleAPIToken)
 	}
 }
