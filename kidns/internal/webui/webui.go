@@ -28,6 +28,7 @@ import (
 	"github.com/jensfriisnielsen/kidns/internal/oidc"
 	"github.com/jensfriisnielsen/kidns/internal/scheduler"
 	"github.com/jensfriisnielsen/kidns/internal/store"
+	"github.com/jensfriisnielsen/kidns/internal/tailscale"
 	"github.com/jensfriisnielsen/kidns/internal/technitium"
 )
 
@@ -53,6 +54,8 @@ type Options struct {
 	OIDC           *oidc.Provider // nil = single-sign-on disabled
 	DefaultRole    string         // role for a new user when nothing else sets one ("" = user)
 	DefaultProfile string         // profile for a new user (empty = none)
+	// Tailscale names discovered devices when set; nil = no enrichment.
+	Tailscale *tailscale.Client
 }
 
 // UI serves the HTML front end.
@@ -66,6 +69,8 @@ type UI struct {
 	oidc           *oidc.Provider
 	defaultRole    string
 	defaultProfile string
+
+	ts *tailscale.Client // nil = discovery shows plain addresses
 
 	pages  map[string]*template.Template
 	static http.Handler
@@ -151,6 +156,7 @@ func New(opt Options) (*UI, error) {
 		oidc:           opt.OIDC,
 		defaultRole:    opt.DefaultRole,
 		defaultProfile: opt.DefaultProfile,
+		ts:             opt.Tailscale,
 		pages:          pages,
 		static:         http.FileServer(http.FS(assets)),
 	}
@@ -803,6 +809,26 @@ func (u *UI) discoveredClients(ctx context.Context, devices []store.Device, prof
 		}
 		return rows[i].last.After(rows[j].last)
 	})
+
+	// Name the addresses from the tailnet, best-effort: a Tailscale hiccup must
+	// never take the page down, so a failure here just leaves the IP as the name.
+	var tsNames map[string]string
+	if u.ts != nil {
+		tctx, cancel := context.WithTimeout(ctx, 4*time.Second)
+		if m, err := u.ts.NameByIP(tctx); err != nil {
+			log.Printf("webui: tailscale names: %v", err)
+		} else {
+			tsNames = m
+		}
+		cancel()
+	}
+	for i := range rows {
+		if n, ok := tsNames[rows[i].IP]; ok {
+			rows[i].SuggestedName = n
+		} else {
+			rows[i].SuggestedName = rows[i].IP // the IP is the default name
+		}
+	}
 	return rows, ""
 }
 
@@ -1950,6 +1976,9 @@ type discoveredRow struct {
 	Known      bool
 	DeviceName string
 	Profile    string
+	// SuggestedName is what the adopt form prefills: the Tailscale hostname when
+	// one matches the address, otherwise the address itself (the default name).
+	SuggestedName string
 
 	last time.Time // sort key only; the template shows Seen
 }

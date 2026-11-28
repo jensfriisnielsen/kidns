@@ -36,6 +36,17 @@ func NewClient(token, tailnet string) *Client {
 	}
 }
 
+// NewClientWithBaseURL is like NewClient but targets a specific API base URL.
+// It exists for tests (and deployments with a self-hosted proxy in front of the
+// API); production callers use NewClient. An empty baseURL keeps the default.
+func NewClientWithBaseURL(baseURL, token, tailnet string) *Client {
+	c := NewClient(token, tailnet)
+	if baseURL != "" {
+		c.baseURL = strings.TrimRight(baseURL, "/")
+	}
+	return c
+}
+
 // Device is the subset of a Tailscale device we use.
 type Device struct {
 	Name      string   `json:"name"`      // FQDN, e.g. host.tailnet.ts.net

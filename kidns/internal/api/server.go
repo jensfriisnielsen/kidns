@@ -13,6 +13,7 @@ import (
 	"github.com/jensfriisnielsen/kidns/internal/oidc"
 	"github.com/jensfriisnielsen/kidns/internal/scheduler"
 	"github.com/jensfriisnielsen/kidns/internal/store"
+	"github.com/jensfriisnielsen/kidns/internal/tailscale"
 	"github.com/jensfriisnielsen/kidns/internal/technitium"
 	"github.com/jensfriisnielsen/kidns/internal/webui"
 )
@@ -99,6 +100,10 @@ func (s *Server) routes() {
 	// HTML UI, on the same store/session as the API. Mounted at the root; the
 	// more specific /api/v1/... patterns above still win. A template error
 	// disables only the UI, never the API.
+	var ts *tailscale.Client
+	if s.cfg.TailscaleAPIToken != "" {
+		ts = tailscale.NewClient(s.cfg.TailscaleAPIToken, s.cfg.TailscaleTailnet)
+	}
 	if ui, err := webui.New(webui.Options{
 		Store:          s.st,
 		Technitium:     s.tc,
@@ -108,6 +113,7 @@ func (s *Server) routes() {
 		OIDC:           s.idp,
 		DefaultRole:    s.cfg.DefaultRole,
 		DefaultProfile: s.cfg.DefaultProfile,
+		Tailscale:      ts,
 	}); err != nil {
 		log.Printf("api: web UI disabled: %v", err)
 	} else {

@@ -28,7 +28,7 @@
             <form method="post" action="/devices" class="stack">
               <input type="hidden" name="csrf" value="{{$.CSRF}}">
               <input type="hidden" name="ip" value="{{.IP}}">
-              <label>Name <span class="muted">(optional — defaults to the address)</span><input name="name" placeholder="e.g. Lea's iPad"></label>
+              <label>Name <span class="muted">(defaults to the address)</span><input name="name" value="{{.SuggestedName}}" placeholder="e.g. Lea's iPad"></label>
               <label>Profile
                 <select name="profile_id">
                   <option value="">— none —</option>
