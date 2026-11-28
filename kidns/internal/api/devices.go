@@ -34,8 +34,8 @@ func (s *Server) createDevice(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid request body")
 		return
 	}
-	if req.Name == "" || req.IP == "" {
-		writeError(w, http.StatusBadRequest, "name and ip are required")
+	if req.IP == "" {
+		writeError(w, http.StatusBadRequest, "ip is required")
 		return
 	}
 
@@ -56,7 +56,14 @@ func (s *Server) createDevice(w http.ResponseWriter, r *http.Request) {
 
 	d := &store.Device{Name: req.Name, IP: req.IP, MAC: req.MAC, ProfileID: req.ProfileID}
 	if err := s.st.CreateDevice(d); err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
+		switch {
+		case errors.Is(err, store.ErrNameTaken):
+			writeError(w, http.StatusConflict, "a device with that name already exists")
+		case errors.Is(err, store.ErrIPTaken):
+			writeError(w, http.StatusConflict, "a device with that ip already exists")
+		default:
+			writeError(w, http.StatusInternalServerError, err.Error())
+		}
 		return
 	}
 
@@ -134,7 +141,14 @@ func (s *Server) updateDevice(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if err := s.st.UpdateDevice(d); err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
+		switch {
+		case errors.Is(err, store.ErrNameTaken):
+			writeError(w, http.StatusConflict, "a device with that name already exists")
+		case errors.Is(err, store.ErrIPTaken):
+			writeError(w, http.StatusConflict, "a device with that ip already exists")
+		default:
+			writeError(w, http.StatusInternalServerError, err.Error())
+		}
 		return
 	}
 
