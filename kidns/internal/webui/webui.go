@@ -1003,7 +1003,7 @@ func (u *UI) deviceDelete(w http.ResponseWriter, r *http.Request) {
 // scheduler. An EMPTY group means the device has no profile of its own, so any existing
 // mapping is removed and the address falls back to Technitium's default. Both calls are
 // best-effort: the store is the source of truth, and a Technitium hiccup must not lose a
-// save (the same posture as adoptDevice).
+// save.
 func (u *UI) syncDevice(ctx context.Context, ip, group string) {
 	if group == "" {
 		u.clearDeviceMapping(ctx, ip)
