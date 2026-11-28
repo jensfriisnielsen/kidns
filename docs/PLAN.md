@@ -21,13 +21,21 @@ human, and the concrete next slices in order.
 | **Modeled OIDC options** (`services.kidns-glue.oidc.*`, incl. `clientSecret` / `clientSecretFile` -> `GLUE_OIDC_CLIENT_SECRET` / `_PATH`) | kidns `master` | `272469a` |
 | mon: OIDC wired via the modeled options (thin `mon.kidnsOIDC.enable` gate + values; kidns input bumped) | friis/mon `master` | PR #38 (`07cbc7f`) |
 
-Everything above is on `master`; nothing is sitting locally.
+Everything above is on `master`, except the profile editor below, which is committed on
+the local branch `feat/profiles-ui` and waiting for jaoa to push.
 
-### Merged but NOT yet switched on in production
+### Committed locally, not pushed yet
 
-Everything for SSO is in place - the OIDC code, the Keycloak client, the secret and
-mon's wiring - but `mon.kidnsOIDC.enable` is still `false`, so the live service signs
-people in with local passwords. Switching it on is Phase 3b's last step.
+| what | where | commit |
+| --- | --- | --- |
+| **Profiles editable in the web UI** (create/edit/delete; name, description, unrestricted, ticked blocklists/allowlists, custom domains; admin-only + CSRF; slugged Technitium group fixed at creation; delete refused while devices are assigned) | kidns `feat/profiles-ui` | `cded9cf` |
+
+### SSO is now live in production
+
+`mon.kidnsOIDC.enable = true` and mon has activated, so `kidns.jaoa.dk` signs people in
+through Keycloak (verified on the host: the `kidns-glue` unit is active and carries
+`GLUE_OIDC_ISSUER` / `_CLIENT_ID` / `_REDIRECT_URL`). New SSO users default to the
+`users` profile; the shared password stays as break-glass. Phase 3b is done.
 
 - `84490ee` — people/roles/sign-in identity/source-IP tracking: `users` table,
   sessions carry who is signed in, login records the source address (our networks
@@ -43,16 +51,15 @@ against a fake identity provider (real discovery, RS256 verification, claim
 mapping, admin-by-group, no duplicate on re-login, rebinding refusal);
 `nix build .#kidns` builds and the binary runs.
 
-### Human gates still open
+### Human gates
 
-1. **Switch SSO on and deploy**: set `mon.kidnsOIDC.enable = true;` and activate mon
-   (a NixOS activation - the hourly `system.autoUpgrade` or a manual `nixos-rebuild
-   switch`). PR #38 also bumped mon's kidns input, so the same activation deploys the
-   newer binary (with the UI and the modeled options). Until then `kidns.jaoa.dk` still
-   signs people in with local passwords.
-2. **Decide** the default profile for new SSO users (the top-level
-   `services.kidns-glue.defaultProfile`) and keep the shared password as
-   break-glass (recommended - yes).
+1. ~~Switch SSO on and deploy~~ **DONE** - `mon.kidnsOIDC.enable = true` on `friis/mon`
+   master and mon has activated; `kidns.jaoa.dk` signs people in through Keycloak.
+2. ~~Decide the default profile for new SSO users~~ **DONE** - the top-level
+   `services.kidns-glue.defaultProfile = "users"`; the shared password stays as
+   break-glass.
+3. **Push and deploy the profile editor**: review `feat/profiles-ui` (`cded9cf`), push,
+   merge, then bump mon's kidns input and activate.
 
 ## Resume checklist (do these in order)
 
@@ -63,10 +70,9 @@ cd ~/git/kidns/kidns && go build ./... && go vet ./... && go test -count=1 ./...
 
 # 1. push this document (a doc-only commit on top of the merged code)
 
-# 2. turn SSO on: set mon.kidnsOIDC.enable = true; in hosts/mon/kidns.nix, then let mon
+# 2. SSO is already on and live - no action needed. The next deployment is the profile
+#    editor: push the feat/profiles-ui branch, merge, then bump mon's kidns input and
 #    activate (hosts/mon/** changes need a NixOS activation, not just the CI rsync).
-#    PR #38 already bumped mon's kidns input, so that activation also deploys the new
-#    binary. The client + secret are already in place.
 ```
 
 ## Phase 3b — finish SSO on mon
@@ -98,9 +104,8 @@ Done:
 
 Left to do:
 
-4. set `mon.kidnsOIDC.enable = true;` and activate mon. The secret already resolves from
-   the `kidns-glue-env` credentials file, so no `clientSecretFile` is needed unless you
-   move it to a dedicated sops secret.
+4. ~~set `mon.kidnsOIDC.enable = true;` and activate mon~~ **DONE** (mon master). The
+   secret resolves from the `kidns-glue-env` credentials file.
 
 ## Phase 2b/5 — UI editing (the "much simpler than Technitium" goal)
 
@@ -121,8 +126,14 @@ this order, each independently deployable:
    at first provisioning (an existing user's role is never recomputed on later logins,
    so a UI change sticks). The admin/CSRF gates now render a shared `forbidden` page
    instead of the devices page.
-3. **Profiles**: create/edit name/description/unrestricted, tick which named
-   blocklists and allowlists apply, edit custom allow/block domains.
+3. ~~**Profiles**~~ **DONE** (on `feat/profiles-ui`, `cded9cf`, not yet pushed): an
+   "Add a profile" form plus per-profile "Edit" (name, description, unrestricted,
+   ticked named blocklists/allowlists, custom allow/block domains), admin-only and
+   CSRF-protected, plain POST + 303 back to `/profiles` with typed values kept on a
+   rejected submission. The Technitium group is slugged from the name at creation and
+   never renamed afterwards; a same-slug name gets a `-2` suffix instead of adopting
+   another profile's group. Deleting a profile is refused while devices still point at
+   it, and best-effort removes the group from Advanced Blocking.
 4. **Schedules**: a weekly grid editor (day x window). The store only keeps
    per-day `start_time`/`end_time` rows and rejects `start >= end`, so **overnight
    windows (e.g. 21:00-06:00) are not representable** - either split them across
@@ -185,6 +196,10 @@ does not resubmit); htmx is only needed for inline partials.
   routes chain `requireAdmin(requireCSRF(handler))`. Mutations call the store and then
   sync Technitium best-effort (`syncDevice`: Set/RemoveDeviceMapping + `sched.ApplyNow`)
   - the store is the source of truth, a Technitium hiccup must not lose a save.
+- **A profile's Technitium group is chosen once, at creation** (slug of the name, with a
+  `-2`/`-3` suffix on collision) and never changes: renaming a profile leaves the
+  Advanced Blocking group - and every device mapped to it - alone. To truly rename a
+  group, delete the profile and recreate it.
 - **The default scheduler tick is 1m** (was 30s), in `config.go`, `nixos/modules/glue.nix`
   and the README. Edits apply immediately; the tick only catches time-driven transitions
   (window boundaries, override/kill-switch expiry), so a boundary can flip up to a minute
