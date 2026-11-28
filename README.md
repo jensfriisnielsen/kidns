@@ -138,10 +138,6 @@ The service knows *people*, not just devices.
   # backend defaults - the `kidns passwd` CLI only sets what you pass explicitly.
   defaultRole    = "user";   # "admin" or "user"
   defaultProfile = "kids";   # exact profile name; "" = none
-
-  # Reverse proxies whose X-Forwarded-For may be believed, so sign-ins are
-  # attributed to the real client rather than to the proxy. Empty = trust nobody.
-  trustedProxies = [ "10.88.0.0/16" ];
   ```
   Running the binary directly, the OIDC knobs are the env vars `GLUE_OIDC_ISSUER`,
   `GLUE_OIDC_CLIENT_ID`, `GLUE_OIDC_REDIRECT_URL`, `GLUE_OIDC_ADMIN_GROUP`, plus the
@@ -162,25 +158,36 @@ The service knows *people*, not just devices.
   system, which gives them a private copy (a new Technitium group, so the two never
   interfere). Assigning ownership and everything household-wide (the kill switch, roles,
   adding/deleting devices) stays admin-only.
-- **Devices are assigned to people automatically.** Signing in records the address you
-  came from (loopback/RFC1918/link-local/ULA/CGNAT only - a phone on mobile data is
-  ignored) and binds it to you:
+- **Devices are added by hand or adopted from discovery** - signing in does NOT
+  record anything about the client, and creates or claims no device. A device is
+  keyed by its **IP address** (unique); its **name** is a separate, human-facing
+  label that defaults to the IP, is editable from the Devices page, and must be
+  unique (case-insensitively). Admins add a device manually, or **adopt** one from
+  the **"Seen on your network"** list, which is built from Technitium's **query
+  log**: clients Technitium answered for in the last 24 hours, on our own networks
+  only (loopback/RFC1918/link-local/ULA/CGNAT - a phone on mobile data is ignored).
+  The adopt form pre-fills the name from your tailnet when a read-only Tailscale
+  token is configured (below); otherwise it shows the address.
 
-  - an address with no device becomes one, named after the address itself, owned by you
-    and pointed at your default profile;
-  - an address that already has a device **claims** it for you - unless it belongs to
-    somebody else, which a login never overrides;
-  - a device with no profile follows its owner's default profile, then the service-wide
-    `defaultProfile`, and is unfiltered (unmapped in Technitium) if neither exists.
-
-  A device's own owner may point it at a profile; everything else about a device stays
-  admin-only. The name can be changed from the Devices page afterwards.
-
-  **Behind a reverse proxy** the connection arrives from the proxy, so set
-  `services.kidns-glue.trustedProxies` (env `GLUE_TRUSTED_PROXIES`, comma-separated CIDRs)
-  to the proxy's network - otherwise every sign-in appears to come from the proxy itself.
-  The `X-Forwarded-For` header is only believed from a peer inside those ranges, so the
-  port stays safe to expose over the tailnet.
+  A device's own owner may point it at a profile; everything else about a device
+  stays admin-only. A device with no profile of its own follows its owner's
+  default profile, then the service-wide `defaultProfile`, and is unfiltered
+  (unmapped in Technitium) if neither exists.
+- **Optional Tailscale naming.** Give the discovery list real hostnames by
+  pointing it at a **read-only** Tailscale API token (`devices:read`). Via the
+  module:
+  ```
+  services.kidns-glue.tailscale = {
+    # tailnet = "-";  # "-" = the token's own tailnet
+    apiTokenFile = "/run/secrets/kidns-tailscale-token";  # preferred: a file (e.g. a sops secret)
+    # apiToken   = "...";  # literal (readable from the unit env)
+  };
+  ```
+  Running the binary directly, the knobs are `GLUE_TAILSCALE_API_TOKEN` (literal)
+  or `GLUE_TAILSCALE_API_TOKEN_PATH` (a file holding only the token; wins over the
+  literal, so the token can stay off the process environment), plus
+  `GLUE_TAILSCALE_TAILNET`. With no token the list still works and simply shows
+  addresses.
 
 ## Repo layout
 
@@ -310,10 +317,10 @@ Still open:
   degrades gracefully rather than crashing). Install the app on your real Pi and re-run
   the VM test, or just exercise `POST /api/v1/devices` by hand, to confirm the final piece.
 - The web UI's remaining gaps are the small ones: the tables are not yet
-  mobile-optimised, and "adopt a discovered device" (listing clients seen in Technitium's
-  query log with the unknowns highlighted) is still to come - the data path exists in
-  `internal/technitium/logs.go`. Everything else (profiles, schedules, devices, roles,
-  kill switch, pauses) is editable in the UI.
+  mobile-optimised. Editing is otherwise complete (profiles, schedules, devices,
+  roles, kill switch, pauses), and devices can be **adopted from the discovery
+  list** - clients seen in Technitium's query log, with unknown addresses
+  highlighted and named from your tailnet when a Tailscale token is set.
 - Password hashing for the shared login is a plain SHA-256 compare (stdlib-only, no
   external dependency to vendor-verify here) - fine behind Tailscale/LAN for a household
   tool, but swap in `golang.org/x/crypto/bcrypt` if you want slower, salted hashing.

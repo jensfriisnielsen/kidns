@@ -158,6 +158,42 @@ owned default profile; it drops the runtime-only `user_source_ips` rows (they ca
 from the rebuilt table and are re-recorded at the next sign-in).
 
 
+### Device identity - IP-keyed devices, discovery naming (`feat/device-identity`, unpushed)
+
+Supersedes the login-time adoption in the slice above. Signing in is now a pure
+authentication step that records nothing about the client; it neither creates nor
+claims a device. The model:
+
+- A device is keyed by its **IP** (already UNIQUE). Its **name** is a separate,
+  editable label that defaults to the IP and must be unique case-insensitively.
+  Migration `0005_device_identity.sql` adds the `devices(name COLLATE NOCASE)`
+  unique index (de-duplicating any pre-existing case-insensitive clashes as
+  `name-<id>`) and drops the now-unused `user_source_ips` table.
+- Devices enter the registry only by an admin action: a manual add, or **adopt**
+  from the "Seen on your network" discovery list (Phase 4), built from Technitium's
+  query log.
+- The discovery list is enriched with device names from a **read-only** Tailscale
+  API token (`GET /api/v2/tailnet/-/devices`, `devices:read`); with no token the
+  list still renders and shows plain addresses. New package: `internal/tailscale`.
+- `services.kidns-glue.trustedProxies` / `GLUE_TRUSTED_PROXIES` are **removed** -
+  the deleted login-adoption path was their only reader.
+
+Verified: `go build ./... && go vet ./... && go test ./...` green in the devshell;
+`nix build .#kidns` builds.
+
+**Open steps (human):**
+- Provide the Tailscale token as a root-only file and set
+  `services.kidns-glue.tailscale.apiTokenFile` on the host; the module hands it to
+  the service via systemd `LoadCredential` and sets `GLUE_TAILSCALE_API_TOKEN_PATH`,
+  so the token stays off the argv and the process environment. A literal
+  `apiToken` / `GLUE_TAILSCALE_API_TOKEN` is available for dev. `nixos/hosts/kidns/
+  default.nix` carries a `NOTE(verify)` placeholder for the path - confirm it once
+  the secret exists.
+- Inspect the store before deploying the migration: the `CREATE UNIQUE INDEX` on
+  `devices(name)` fails loudly if two existing rows still collide case-insensitively
+  after de-duplication. Copy `kidns.db`, `-wal` and `-shm` together when inspecting.
+
+
 ### SSO is now live in production
 
 `mon.kidnsOIDC.enable = true` and mon has activated, so `kidns.jaoa.dk` signs people in
