@@ -238,6 +238,44 @@ in
         example = "/run/secrets/kidns-oidc-client-secret";
       };
     };
+
+    tailscale = {
+      tailnet = mkOption {
+        type = types.str;
+        default = "-";
+        description = ''
+          Tailnet to list devices from. The default `-` means the token's own
+          tailnet, which is what you want for a single-tailnet household.
+        '';
+      };
+
+      apiToken = mkOption {
+        type = types.str;
+        default = "";
+        description = ''
+          Read-only Tailscale API token (`devices:read`) passed literally in the
+          unit environment as `GLUE_TAILSCALE_API_TOKEN`, used to put human names
+          on devices seen in Technitium's query log. Empty (the default) disables
+          the enrichment and the discovery list shows plain addresses. Prefer
+          `apiTokenFile`: a literal here is readable by anything that can read the
+          unit's environment.
+        '';
+      };
+
+      apiTokenFile = mkOption {
+        type = types.nullOr types.path;
+        default = null;
+        description = ''
+          Path to a file holding ONLY the Tailscale API token (trailing
+          whitespace is trimmed). The module hands it to the service via systemd
+          LoadCredential and sets `GLUE_TAILSCALE_API_TOKEN_PATH` to that
+          credential, so the file can stay root-only (e.g. a sops secret) without
+          the DynamicUser needing direct read access. Takes precedence over
+          `apiToken`.
+        '';
+        example = "/run/secrets/kidns-tailscale-token";
+      };
+    };
   };
 
   config = mkIf cfg.enable {
@@ -289,7 +327,10 @@ in
           // optionalAttrs (cfg.oidc.adminGroup != "") { GLUE_OIDC_ADMIN_GROUP = cfg.oidc.adminGroup; }
           // optionalAttrs (cfg.oidc.clientSecret != "") { GLUE_OIDC_CLIENT_SECRET = cfg.oidc.clientSecret; }
           // optionalAttrs (cfg.oidc.clientSecretFile != null) { GLUE_OIDC_CLIENT_SECRET_PATH = "${credentialsDir}/oidc-client-secret"; }
-        );
+        )
+        // { GLUE_TAILSCALE_TAILNET = cfg.tailscale.tailnet; }
+        // optionalAttrs (cfg.tailscale.apiToken != "") { GLUE_TAILSCALE_API_TOKEN = cfg.tailscale.apiToken; }
+        // optionalAttrs (cfg.tailscale.apiTokenFile != null) { GLUE_TAILSCALE_API_TOKEN_PATH = "${credentialsDir}/tailscale-api-token"; };
 
       serviceConfig = {
         # systemd only expands a bare $VAR when it's the whole argument; concatenated with
@@ -301,7 +342,9 @@ in
         StateDirectory = cfg.stateDirectory;
         LoadCredential = [ "secrets:${cfg.secretsFile}" ]
           ++ optional (cfg.oidc.enable && cfg.oidc.clientSecretFile != null)
-               "oidc-client-secret:${toString cfg.oidc.clientSecretFile}";
+               "oidc-client-secret:${toString cfg.oidc.clientSecretFile}"
+          ++ optional (cfg.tailscale.apiTokenFile != null)
+               "tailscale-api-token:${toString cfg.tailscale.apiTokenFile}";
         Restart = "always";
         RestartSec = "5s";
 

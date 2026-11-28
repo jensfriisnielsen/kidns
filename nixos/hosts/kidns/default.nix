@@ -15,6 +15,17 @@
   # this explicitly - either way, create that file by hand on the Pi, never in this repo.
   # services.kidns-glue.secretsFile = "/etc/kidns-glue/secrets.env";
 
+  # Optional: put human names on the devices seen in Technitium's query log by
+  # listing your tailnet. Mint a read-only token (devices:read) in the Tailscale
+  # admin console, write it to a root-only file, and point apiTokenFile at it.
+  # NOTE(verify): confirm this path once you create the secret (e.g. via sops) -
+  # it is handed to the service via systemd LoadCredential, so the token never
+  # lands on the argv or the process environment.
+  # services.kidns-glue.tailscale = {
+  #   # tailnet = "-";  # "-" = the token's own tailnet
+  #   apiTokenFile = "/run/secrets/kidns-tailscale-token";  # NOTE(verify)
+  # };
+
   networking.hostName = "kidns";
 
   # NOTE(verify): networking beyond hostName (interface config, whether you use DHCP or a
