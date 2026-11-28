@@ -27,9 +27,13 @@ human, and the concrete next slices in order.
 
 Everything above is on `master` in its repo. The three editing slices went in as kidns
 `c7d5945` (jaoa pushed and merged the `feat/profiles-ui` branch), and mon's kidns input is
-bumped on `friis/mon` master (PR #47, merged `e33657a`). **Nothing is sitting locally and
-nothing is blocked on a human** - mon swaps in the new binary on its next
-`system.autoUpgrade` run (hourly).
+bumped on `friis/mon` master (PR #47, merged `e33657a`). mon swaps in the new binary on
+its next `system.autoUpgrade` run (hourly).
+
+**Sitting locally, unpushed** (the clone cannot fetch, so "origin" here is the last
+fetched ref): `cab5848` (this plan's refresh) and `9b0e578` (the mobile polish) on
+`master`, plus `cc40031` (device discovery) on `feat/device-discovery`. jaoa pushes and
+merges; nothing below is live until then.
 
 ### SSO is now live in production
 
@@ -72,10 +76,15 @@ cd ~/git/kidns/kidns && go build ./... && go vet ./... && go test -count=1 ./...
 
 # 1. push this document (a doc-only commit on top of the merged code)
 
-# 2. Nothing is open. SSO is live, the editing slices are on kidns master (c7d5945), and
-#    mon's kidns input bump is merged (PR #47, e33657a). mon swaps in the new binary on
-#    its next hourly system.autoUpgrade - no manual step, and the CI rsync is irrelevant
-#    for a flake.lock change.
+# 2. Nothing is open on the human side. SSO is live, the editing slices are on kidns
+#    master (c7d5945), and mon's kidns input bump is merged (PR #47, e33657a). mon swaps
+#    in the new binary on its next hourly system.autoUpgrade - no manual step, and the CI
+#    rsync is irrelevant for a flake.lock change.
+
+# 3. jaoa: push and merge feat/device-discovery (cc40031). It sits on top of the two
+#    unpushed master commits (cab5848, 9b0e578), so push master first or merge the branch
+#    as a whole. After the merge, mon's next hourly autoUpgrade brings the new binary; no
+#    host-side change is needed for a code-only bump.
 ```
 
 ## Phase 3b — finish SSO on mon
@@ -161,9 +170,18 @@ does not resubmit); htmx is only needed for inline partials.
 
 ## Phase 4 — device discovery
 
-- "Adopt discovered device" button: list clients seen recently in Technitium's
-  query log with unknowns highlighted. The alerter already reads that log
-  (`internal/technitium/logs.go`), so the data path exists.
+**DONE, sitting locally on `feat/device-discovery` (`cc40031`, unpushed).** The
+Devices page has an admin-only "Seen on your network" table: clients Technitium
+answered for in the last 24 hours, newest first and unknowns first. An unknown
+address gets an "Adopt" disclosure that posts to the existing create-device route
+(name, profile, owner), so it keeps the same validation, CSRF and immediate
+Technitium push as a manual add. A dead query log leaves the page at 200 with a
+note; non-admins never trigger the query. `QueryLogsNewest` asks the log API for
+descending order because the API caps a page at 1000 rows with no cursor -
+ascending order would fill the window with its oldest entries and hide recent
+activity. Verified in the real binary at 375px and 1280px, including an adopt
+submission that landed in the store.
+
 - Technitium does **not** run DHCP here, so MAC cannot be resolved to an address:
   MAC stays a label. If MAC ever needs to drive profiles, it means reading the
   router's lease table - a separate project.
