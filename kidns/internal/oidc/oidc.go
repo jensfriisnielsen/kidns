@@ -64,10 +64,7 @@ func New(ctx context.Context, cfg Config) (*Provider, error) {
 	if cfg.RedirectURL == "" {
 		return nil, fmt.Errorf("oidc: redirect url is required")
 	}
-	scopes := cfg.Scopes
-	if len(scopes) == 0 {
-		scopes = []string{gooidc.ScopeOpenID, "profile", "email", "groups"}
-	}
+	scopes := resolveScopes(cfg)
 
 	provider, err := gooidc.NewProvider(ctx, cfg.Issuer)
 	if err != nil {
@@ -84,6 +81,23 @@ func New(ctx context.Context, cfg Config) (*Provider, error) {
 			Scopes:       scopes,
 		},
 	}, nil
+}
+
+// resolveScopes returns the scopes to request. An explicit list wins. Otherwise
+// we ask for the standard OIDC scopes plus the groups claim ONLY when an admin
+// group is configured: a `groups` scope is not a standard OIDC scope, and an IdP
+// that does not define it (Keycloak does not, by default) rejects the whole
+// authorization request with `invalid_scope` - so requesting it unconditionally
+// breaks sign-in for every user, not just admins.
+func resolveScopes(cfg Config) []string {
+	if len(cfg.Scopes) > 0 {
+		return cfg.Scopes
+	}
+	scopes := []string{gooidc.ScopeOpenID, "profile", "email"}
+	if cfg.AdminGroup != "" {
+		scopes = append(scopes, "groups")
+	}
+	return scopes
 }
 
 // AuthCodeURL is where to send the browser to start a login.
