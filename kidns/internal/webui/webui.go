@@ -72,12 +72,26 @@ type UI struct {
 	mux    *http.ServeMux
 }
 
+// templateFuncs are the small helpers the profile forms need: "has" ticks a checkbox
+// whose id is in the selected set, "join" renders a domain list into a textarea.
+var templateFuncs = template.FuncMap{
+	"has": func(ids []int64, id int64) bool {
+		for _, x := range ids {
+			if x == id {
+				return true
+			}
+		}
+		return false
+	},
+	"join": strings.Join,
+}
+
 // New builds the UI. A template/asset error is returned rather than panicking so
 // the caller can fall back to API-only.
 func New(opt Options) (*UI, error) {
 	pages := make(map[string]*template.Template, len(contentPages)+1)
 	for _, name := range contentPages {
-		t, err := template.New("").ParseFS(files, "templates/base.html", "templates/"+name+".html")
+		t, err := template.New("").Funcs(templateFuncs).ParseFS(files, "templates/base.html", "templates/"+name+".html")
 		if err != nil {
 			return nil, fmt.Errorf("parsing %s: %w", name, err)
 		}
@@ -121,6 +135,9 @@ func (u *UI) routes() {
 	mux.Handle("GET /assets/", http.StripPrefix("/assets/", u.static))
 	mux.Handle("GET /{$}", u.requireAuth(u.dashboard))
 	mux.Handle("GET /profiles", u.requireAuth(u.profilesPage))
+	mux.Handle("POST /profiles", u.requireAdmin(u.requireCSRF(u.profileCreate)))
+	mux.Handle("POST /profiles/{id}", u.requireAdmin(u.requireCSRF(u.profileUpdate)))
+	mux.Handle("POST /profiles/{id}/delete", u.requireAdmin(u.requireCSRF(u.profileDelete)))
 	mux.Handle("GET /devices", u.requireAuth(u.devicesPage))
 	mux.Handle("POST /devices", u.requireAdmin(u.requireCSRF(u.deviceCreate)))
 	mux.Handle("POST /devices/{id}", u.requireAdmin(u.requireCSRF(u.deviceUpdate)))
@@ -536,12 +553,36 @@ func (u *UI) dashboard(w http.ResponseWriter, r *http.Request) {
 }
 
 func (u *UI) profilesPage(w http.ResponseWriter, r *http.Request) {
+	u.renderProfiles(w, r, http.StatusOK, page{})
+}
+
+// renderProfiles loads the profile list plus the named blocklist/allowlist catalogs and
+// renders the page. Write handlers call it again (with an Error and the values the user
+// typed) to re-display the page instead of losing their input on a rejected submission.
+func (u *UI) renderProfiles(w http.ResponseWriter, r *http.Request, status int, p page) {
 	rows, _, err := u.profileRows(time.Now())
 	if err != nil {
 		u.fail(w, r, err)
 		return
 	}
-	u.render(w, r, http.StatusOK, "profiles", page{Title: "Profiles", Nav: "profiles", Profiles: rows})
+	blocklists, err := u.st.ListBlocklistCatalog()
+	if err != nil {
+		u.fail(w, r, err)
+		return
+	}
+	allowlists, err := u.st.ListAllowlistCatalog()
+	if err != nil {
+		u.fail(w, r, err)
+		return
+	}
+	p.Profiles = rows
+	p.BlocklistCatalog = blocklists
+	p.AllowlistCatalog = allowlists
+	if p.Title == "" {
+		p.Title = "Profiles"
+	}
+	p.Nav = "profiles"
+	u.render(w, r, status, "profiles", p)
 }
 
 func (u *UI) devicesPage(w http.ResponseWriter, r *http.Request) {
@@ -793,6 +834,259 @@ func (u *UI) clearDeviceMapping(ctx context.Context, ip string) {
 	}
 }
 
+// ---------- profile writes (admin only) ----------
+
+// parseIDs reads a repeated form field (e.g. "blocklist_id") into a de-duplicated id set.
+func parseIDs(r *http.Request, field string) []int64 {
+	seen := map[int64]bool{}
+	var out []int64
+	for _, raw := range r.PostForm[field] {
+		id, err := strconv.ParseInt(strings.TrimSpace(raw), 10, 64)
+		if err != nil || id <= 0 || seen[id] {
+			continue
+		}
+		seen[id] = true
+		out = append(out, id)
+	}
+	return out
+}
+
+// parseDomainLines splits a textarea into trimmed, lowercased, de-duplicated domains.
+// Blank lines are ignored so pasting a list with trailing newlines just works.
+func parseDomainLines(s string) []string {
+	seen := map[string]bool{}
+	var out []string
+	for _, line := range strings.Split(s, "\n") {
+		d := strings.ToLower(strings.TrimSpace(line))
+		if d == "" || seen[d] {
+			continue
+		}
+		seen[d] = true
+		out = append(out, d)
+	}
+	return out
+}
+
+// slugify turns a profile name into a Technitium group name: lowercase letters, digits
+// and single dashes. The group is fixed at creation (renaming a profile leaves the group
+// alone, so existing device mappings keep working).
+func slugify(name string) string {
+	var b strings.Builder
+	dash := false
+	for _, r := range strings.ToLower(name) {
+		switch {
+		case r >= 'a' && r <= 'z', r >= '0' && r <= '9':
+			b.WriteRune(r)
+			dash = false
+		case !dash && b.Len() > 0:
+			b.WriteByte('-')
+			dash = true
+		}
+	}
+	s := strings.Trim(b.String(), "-")
+	if s == "" {
+		s = "profile"
+	}
+	return s
+}
+
+// uniqueGroup returns base, or base-2/base-3... when that group already exists, so a new
+// profile never silently adopts another profile's Advanced Blocking group.
+func (u *UI) uniqueGroup(base string) (string, error) {
+	profiles, err := u.st.ListProfiles()
+	if err != nil {
+		return "", err
+	}
+	taken := make(map[string]bool, len(profiles))
+	for _, p := range profiles {
+		taken[p.TechnitiumGroup] = true
+	}
+	if !taken[base] {
+		return base, nil
+	}
+	for i := 2; ; i++ {
+		candidate := fmt.Sprintf("%s-%d", base, i)
+		if !taken[candidate] {
+			return candidate, nil
+		}
+	}
+}
+
+// applyNow nudges the scheduler after a profile change. Best-effort like syncDevice: the
+// store is the source of truth and a Technitium hiccup must not lose a save.
+func (u *UI) applyNow(ctx context.Context) {
+	if err := u.sched.ApplyNow(ctx); err != nil {
+		log.Printf("webui: immediate apply after a profile change failed: %v", err)
+	}
+}
+
+func (u *UI) profileCreate(w http.ResponseWriter, r *http.Request) {
+	name := strings.TrimSpace(r.PostFormValue("name"))
+	description := strings.TrimSpace(r.PostFormValue("description"))
+	unrestricted := r.PostFormValue("is_unrestricted") != ""
+	blockIDs := parseIDs(r, "blocklist_id")
+	allowIDs := parseIDs(r, "allowlist_id")
+	customBlocked := r.PostFormValue("custom_blocked")
+	customAllowed := r.PostFormValue("custom_allowed")
+
+	echo := page{
+		AddProfileName: name, AddProfileDescription: description,
+		AddProfileUnrestricted: unrestricted,
+		AddProfileBlocklistIDs: blockIDs, AddProfileAllowlistIDs: allowIDs,
+		AddProfileCustomBlocked: customBlocked, AddProfileCustomAllowed: customAllowed,
+	}
+	if name == "" {
+		u.renderProfiles(w, r, http.StatusBadRequest, withError(echo, "A profile needs a name."))
+		return
+	}
+	profiles, err := u.st.ListProfiles()
+	if err != nil {
+		u.fail(w, r, err)
+		return
+	}
+	for _, p := range profiles {
+		if strings.EqualFold(p.Name, name) {
+			u.renderProfiles(w, r, http.StatusConflict, withError(echo, fmt.Sprintf("A profile called %q already exists.", name)))
+			return
+		}
+	}
+	group, err := u.uniqueGroup(slugify(name))
+	if err != nil {
+		u.fail(w, r, err)
+		return
+	}
+
+	p := &store.Profile{
+		Name: name, TechnitiumGroup: group, Description: description,
+		IsUnrestricted:       unrestricted,
+		CustomBlockedDomains: parseDomainLines(customBlocked),
+		CustomAllowedDomains: parseDomainLines(customAllowed),
+	}
+	if err := u.st.CreateProfile(p); err != nil {
+		u.fail(w, r, err)
+		return
+	}
+	if err := u.st.SetProfileBlocklists(p.ID, blockIDs); err != nil {
+		u.fail(w, r, err)
+		return
+	}
+	if err := u.st.SetProfileAllowlists(p.ID, allowIDs); err != nil {
+		u.fail(w, r, err)
+		return
+	}
+	u.applyNow(r.Context())
+	http.Redirect(w, r, "/profiles", http.StatusSeeOther)
+}
+
+func (u *UI) profileUpdate(w http.ResponseWriter, r *http.Request) {
+	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	if err != nil {
+		u.renderProfiles(w, r, http.StatusBadRequest, page{Error: "Unknown profile."})
+		return
+	}
+	p, err := u.st.GetProfile(id)
+	if errors.Is(err, store.ErrNotFound) {
+		u.renderProfiles(w, r, http.StatusNotFound, page{Error: "That profile no longer exists."})
+		return
+	} else if err != nil {
+		u.fail(w, r, err)
+		return
+	}
+
+	name := strings.TrimSpace(r.PostFormValue("name"))
+	description := strings.TrimSpace(r.PostFormValue("description"))
+	unrestricted := r.PostFormValue("is_unrestricted") != ""
+	blockIDs := parseIDs(r, "blocklist_id")
+	allowIDs := parseIDs(r, "allowlist_id")
+	customBlocked := r.PostFormValue("custom_blocked")
+	customAllowed := r.PostFormValue("custom_allowed")
+
+	echo := page{
+		ProfileEditID: id, ProfileName: name, ProfileDescription: description,
+		ProfileUnrestricted: unrestricted,
+		ProfileBlocklistIDs: blockIDs, ProfileAllowlistIDs: allowIDs,
+		ProfileCustomBlocked: customBlocked, ProfileCustomAllowed: customAllowed,
+	}
+	if name == "" {
+		u.renderProfiles(w, r, http.StatusBadRequest, withError(echo, "A profile needs a name."))
+		return
+	}
+	profiles, err := u.st.ListProfiles()
+	if err != nil {
+		u.fail(w, r, err)
+		return
+	}
+	for _, other := range profiles {
+		if other.ID != id && strings.EqualFold(other.Name, name) {
+			u.renderProfiles(w, r, http.StatusConflict, withError(echo, fmt.Sprintf("A profile called %q already exists.", name)))
+			return
+		}
+	}
+
+	// technitium_group is deliberately left untouched: renaming the group would orphan
+	// the Advanced Blocking entry and every device mapped to it.
+	p.Name = name
+	p.Description = description
+	p.IsUnrestricted = unrestricted
+	p.CustomBlockedDomains = parseDomainLines(customBlocked)
+	p.CustomAllowedDomains = parseDomainLines(customAllowed)
+	if err := u.st.UpdateProfile(p); err != nil {
+		u.fail(w, r, err)
+		return
+	}
+	if err := u.st.SetProfileBlocklists(id, blockIDs); err != nil {
+		u.fail(w, r, err)
+		return
+	}
+	if err := u.st.SetProfileAllowlists(id, allowIDs); err != nil {
+		u.fail(w, r, err)
+		return
+	}
+	u.applyNow(r.Context())
+	http.Redirect(w, r, "/profiles", http.StatusSeeOther)
+}
+
+func (u *UI) profileDelete(w http.ResponseWriter, r *http.Request) {
+	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	if err != nil {
+		u.renderProfiles(w, r, http.StatusBadRequest, page{Error: "Unknown profile."})
+		return
+	}
+	p, err := u.st.GetProfile(id)
+	if errors.Is(err, store.ErrNotFound) {
+		u.renderProfiles(w, r, http.StatusNotFound, page{Error: "That profile no longer exists."})
+		return
+	} else if err != nil {
+		u.fail(w, r, err)
+		return
+	}
+
+	// Refuse while devices still point at it: deleting would leave them mapped to a group
+	// that no longer exists. Move them to another profile first.
+	devices, err := u.st.ListDevices()
+	if err != nil {
+		u.fail(w, r, err)
+		return
+	}
+	for _, d := range devices {
+		if d.ProfileID == id {
+			u.renderProfiles(w, r, http.StatusConflict, withError(page{},
+				fmt.Sprintf("Move %s to another profile before deleting %q.", d.Name, p.Name)))
+			return
+		}
+	}
+
+	if err := u.st.DeleteProfile(id); err != nil {
+		u.fail(w, r, err)
+		return
+	}
+	if err := u.tc.RemoveGroup(r.Context(), p.TechnitiumGroup); err != nil {
+		log.Printf("webui: profile %q deleted, but removing its Technitium group failed: %v", p.Name, err)
+	}
+	u.applyNow(r.Context())
+	http.Redirect(w, r, "/profiles", http.StatusSeeOther)
+}
+
 func (u *UI) usersPage(w http.ResponseWriter, r *http.Request) {
 	u.renderUsers(w, r, http.StatusOK, page{})
 }
@@ -922,6 +1216,28 @@ type page struct {
 	ProfileOptions []store.Profile
 	People         []string
 
+	// BlocklistCatalog and AllowlistCatalog are the named lists a profile can tick.
+	BlocklistCatalog []store.BlocklistEntry
+	AllowlistCatalog []store.AllowlistEntry
+
+	// Values echoed back into the profile forms after a rejected submission; ProfileEditID
+	// names the profile whose edit form should reopen.
+	ProfileEditID           int64
+	ProfileName             string
+	ProfileDescription      string
+	ProfileUnrestricted     bool
+	ProfileBlocklistIDs     []int64
+	ProfileAllowlistIDs     []int64
+	ProfileCustomBlocked    string
+	ProfileCustomAllowed    string
+	AddProfileName          string
+	AddProfileDescription   string
+	AddProfileUnrestricted  bool
+	AddProfileBlocklistIDs  []int64
+	AddProfileAllowlistIDs  []int64
+	AddProfileCustomBlocked string
+	AddProfileCustomAllowed string
+
 	// Values echoed back into the "add device" form after a rejected submission.
 	AddName      string
 	AddIP        string
@@ -939,11 +1255,15 @@ type page struct {
 }
 
 type profileRow struct {
+	ID             int64
 	Name           string
+	Description    string
 	IsUnrestricted bool
 	Blocking       bool
 	Blocklists     []string
 	Allowlists     []string
+	BlocklistIDs   []int64
+	AllowlistIDs   []int64
 	CustomBlocked  []string
 	CustomAllowed  []string
 	Schedule       string
@@ -1012,7 +1332,9 @@ func (u *UI) profileRows(now time.Time) ([]profileRow, int, error) {
 			return nil, 0, err
 		}
 		row := profileRow{
+			ID:             p.ID,
 			Name:           p.Name,
+			Description:    p.Description,
 			IsUnrestricted: p.IsUnrestricted,
 			Blocking:       blockingNow,
 			CustomBlocked:  p.CustomBlockedDomains,
@@ -1022,9 +1344,11 @@ func (u *UI) profileRows(now time.Time) ([]profileRow, int, error) {
 		}
 		for _, e := range bl {
 			row.Blocklists = append(row.Blocklists, e.Key)
+			row.BlocklistIDs = append(row.BlocklistIDs, e.ID)
 		}
 		for _, e := range al {
 			row.Allowlists = append(row.Allowlists, e.Key)
+			row.AllowlistIDs = append(row.AllowlistIDs, e.ID)
 		}
 		rows = append(rows, row)
 	}

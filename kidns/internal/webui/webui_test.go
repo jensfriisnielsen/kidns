@@ -649,3 +649,237 @@ func TestUsersPageHidesRoleControlFromNonAdmins(t *testing.T) {
 		t.Fatalf("non-admin page should still list people")
 	}
 }
+
+// seedCatalogs puts one named blocklist and one named allowlist in the catalog so the
+// profile forms have something to tick.
+func seedCatalogs(t *testing.T, st *store.Store) (block, allow int64) {
+	t.Helper()
+	b := &store.BlocklistEntry{Key: "ads", Label: "Ads", Category: "ads", URL: "https://example.invalid/ads.txt", Kind: "hosts"}
+	if err := st.UpsertBlocklistCatalogEntry(b); err != nil {
+		t.Fatalf("seed blocklist catalog: %v", err)
+	}
+	a := &store.AllowlistEntry{Key: "school", Label: "School", Category: "school", URL: "https://example.invalid/school.txt", Kind: "hosts"}
+	if err := st.UpsertAllowlistCatalogEntry(a); err != nil {
+		t.Fatalf("seed allowlist catalog: %v", err)
+	}
+	return b.ID, a.ID
+}
+
+func TestAdminCreatesProfileThroughTheForm(t *testing.T) {
+	f := newFixture(t)
+	blockID, allowID := seedCatalogs(t, f.st)
+	cookie, csrf := adminLogin(t, f)
+
+	rec := postAs(f.ui, "/profiles", url.Values{
+		"csrf":           {csrf},
+		"name":           {"Teens"},
+		"description":    {"phones after school"},
+		"blocklist_id":   {strconv.FormatInt(blockID, 10)},
+		"allowlist_id":   {strconv.FormatInt(allowID, 10)},
+		"custom_blocked": {"Ads.Example.com\n\nads.example.com\n"},
+		"custom_allowed": {"minecraft.net"},
+	}, cookie)
+	if rec.Code != http.StatusSeeOther || rec.Header().Get("Location") != "/profiles" {
+		t.Fatalf("create: code=%d location=%q, want 303 /profiles", rec.Code, rec.Header().Get("Location"))
+	}
+
+	profiles, err := f.st.ListProfiles()
+	if err != nil {
+		t.Fatalf("list profiles: %v", err)
+	}
+	var created *store.Profile
+	for i := range profiles {
+		if profiles[i].Name == "Teens" {
+			created = &profiles[i]
+		}
+	}
+	if created == nil {
+		t.Fatal("profile was not created")
+	}
+	if created.TechnitiumGroup != "teens" {
+		t.Fatalf("technitium group = %q, want %q", created.TechnitiumGroup, "teens")
+	}
+	if created.Description != "phones after school" {
+		t.Fatalf("description = %q", created.Description)
+	}
+	if len(created.CustomBlockedDomains) != 1 || created.CustomBlockedDomains[0] != "ads.example.com" {
+		t.Fatalf("custom blocked = %v, want one lowercased deduped domain", created.CustomBlockedDomains)
+	}
+	bl, err := f.st.GetProfileBlocklists(created.ID)
+	if err != nil || len(bl) != 1 || bl[0].Key != "ads" {
+		t.Fatalf("blocklists = %v (err %v), want [ads]", bl, err)
+	}
+	al, err := f.st.GetProfileAllowlists(created.ID)
+	if err != nil || len(al) != 1 || al[0].Key != "school" {
+		t.Fatalf("allowlists = %v (err %v), want [school]", al, err)
+	}
+}
+
+func TestAdminEditsProfile(t *testing.T) {
+	f := newFixture(t)
+	blockID, allowID := seedCatalogs(t, f.st)
+	cookie, csrf := adminLogin(t, f)
+
+	rec := postAs(f.ui, "/profiles/"+strconv.FormatInt(f.p.ID, 10), url.Values{
+		"csrf":            {csrf},
+		"name":            {"Kids"},
+		"description":     {"tablets"},
+		"is_unrestricted": {"1"},
+		"blocklist_id":    {strconv.FormatInt(blockID, 10)},
+		"allowlist_id":    {strconv.FormatInt(allowID, 10)},
+		"custom_allowed":  {"Minecraft.net\nminecraft.net"},
+	}, cookie)
+	if rec.Code != http.StatusSeeOther || rec.Header().Get("Location") != "/profiles" {
+		t.Fatalf("update: code=%d location=%q, want 303 /profiles", rec.Code, rec.Header().Get("Location"))
+	}
+
+	p, err := f.st.GetProfile(f.p.ID)
+	if err != nil {
+		t.Fatalf("get profile: %v", err)
+	}
+	if p.Name != "Kids" || !p.IsUnrestricted || p.Description != "tablets" {
+		t.Fatalf("updated profile = %+v", p)
+	}
+	if p.TechnitiumGroup != "kids" {
+		t.Fatalf("technitium group changed to %q", p.TechnitiumGroup)
+	}
+	if len(p.CustomAllowedDomains) != 1 || p.CustomAllowedDomains[0] != "minecraft.net" {
+		t.Fatalf("custom allowed = %v", p.CustomAllowedDomains)
+	}
+	bl, _ := f.st.GetProfileBlocklists(f.p.ID)
+	if len(bl) != 1 {
+		t.Fatalf("blocklists = %v, want one", bl)
+	}
+	al, _ := f.st.GetProfileAllowlists(f.p.ID)
+	if len(al) != 1 {
+		t.Fatalf("allowlists = %v, want one", al)
+	}
+}
+
+func TestProfileCreateRejectsDuplicateName(t *testing.T) {
+	f := newFixture(t)
+	cookie, csrf := adminLogin(t, f)
+
+	rec := postAs(f.ui, "/profiles", url.Values{"csrf": {csrf}, "name": {"KIDS"}}, cookie)
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("duplicate name: code=%d, want 409", rec.Code)
+	}
+	if !strings.Contains(rec.Body.String(), "already exists") {
+		t.Fatalf("expected an 'already exists' banner")
+	}
+}
+
+func TestProfileGroupNameStaysUnique(t *testing.T) {
+	f := newFixture(t)
+	cookie, csrf := adminLogin(t, f)
+
+	// The fixture already owns the group "kids", so a same-slug name must not adopt it.
+	rec := postAs(f.ui, "/profiles", url.Values{"csrf": {csrf}, "name": {"Kids!"}}, cookie)
+	if rec.Code != http.StatusSeeOther {
+		t.Fatalf("create: code=%d, want 303", rec.Code)
+	}
+	profiles, _ := f.st.ListProfiles()
+	var got string
+	for _, p := range profiles {
+		if p.Name == "Kids!" {
+			got = p.TechnitiumGroup
+		}
+	}
+	if got != "kids-2" {
+		t.Fatalf("technitium group = %q, want kids-2", got)
+	}
+}
+
+func TestProfileDeleteRefusedWhileDevicesAssigned(t *testing.T) {
+	f := newFixture(t)
+	cookie, csrf := adminLogin(t, f)
+
+	rec := postAs(f.ui, "/profiles/"+strconv.FormatInt(f.p.ID, 10)+"/delete",
+		url.Values{"csrf": {csrf}}, cookie)
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("delete with devices: code=%d, want 409", rec.Code)
+	}
+	if !strings.Contains(rec.Body.String(), "Move") {
+		t.Fatalf("expected a 'Move ... before deleting' banner")
+	}
+	if _, err := f.st.GetProfile(f.p.ID); err != nil {
+		t.Fatalf("profile was deleted despite devices: %v", err)
+	}
+}
+
+func TestAdminDeletesUnusedProfile(t *testing.T) {
+	f := newFixture(t)
+	cookie, csrf := adminLogin(t, f)
+
+	extra := &store.Profile{Name: "Spare", TechnitiumGroup: "spare"}
+	if err := f.st.CreateProfile(extra); err != nil {
+		t.Fatalf("seed spare profile: %v", err)
+	}
+	rec := postAs(f.ui, "/profiles/"+strconv.FormatInt(extra.ID, 10)+"/delete",
+		url.Values{"csrf": {csrf}}, cookie)
+	if rec.Code != http.StatusSeeOther || rec.Header().Get("Location") != "/profiles" {
+		t.Fatalf("delete: code=%d location=%q, want 303 /profiles", rec.Code, rec.Header().Get("Location"))
+	}
+	if _, err := f.st.GetProfile(extra.ID); err == nil {
+		t.Fatal("profile was not deleted")
+	}
+}
+
+func TestNonAdminCannotChangeProfiles(t *testing.T) {
+	f := newFixture(t)
+	cookie, csrf := userLogin(t, f) // lea is a plain user
+	id := strconv.FormatInt(f.p.ID, 10)
+
+	for _, tc := range []struct {
+		path string
+		form url.Values
+	}{
+		{"/profiles", url.Values{"csrf": {csrf}, "name": {"Sneaky"}}},
+		{"/profiles/" + id, url.Values{"csrf": {csrf}, "name": {"Hijacked"}}},
+		{"/profiles/" + id + "/delete", url.Values{"csrf": {csrf}}},
+	} {
+		if rec := postAs(f.ui, tc.path, tc.form, cookie); rec.Code != http.StatusForbidden {
+			t.Fatalf("non-admin %s: code=%d, want 403", tc.path, rec.Code)
+		}
+	}
+	if p, _ := f.st.GetProfile(f.p.ID); p.Name != "kids" {
+		t.Fatalf("non-admin changed the profile name to %q", p.Name)
+	}
+}
+
+func TestProfileWriteRejectedWithoutCSRF(t *testing.T) {
+	f := newFixture(t)
+	cookie, _ := adminLogin(t, f)
+
+	for _, form := range []url.Values{
+		{"name": {"No Token"}},
+		{"csrf": {"not-the-token"}, "name": {"Bad Token"}},
+	} {
+		if rec := postAs(f.ui, "/profiles", form, cookie); rec.Code != http.StatusForbidden {
+			t.Fatalf("missing/bad CSRF: code=%d, want 403", rec.Code)
+		}
+	}
+}
+
+func TestProfilesPageHidesWriteControlsFromNonAdmins(t *testing.T) {
+	f := newFixture(t)
+
+	adminCookie, _ := adminLogin(t, f)
+	body := getAs(f.ui, "/profiles", adminCookie).Body.String()
+	for _, want := range []string{"Add a profile", `name="csrf"`, `action="/profiles"`} {
+		if !strings.Contains(body, want) {
+			t.Fatalf("admin profiles page missing %q", want)
+		}
+	}
+
+	userCookie, _ := userLogin(t, f)
+	ubody := getAs(f.ui, "/profiles", userCookie).Body.String()
+	for _, unwanted := range []string{`name="csrf"`, "Add a profile", "Save profile"} {
+		if strings.Contains(ubody, unwanted) {
+			t.Fatalf("non-admin profiles page leaked %q", unwanted)
+		}
+	}
+	if !strings.Contains(ubody, "kids") {
+		t.Fatalf("non-admin page should still list profiles")
+	}
+}

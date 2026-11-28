@@ -137,6 +137,39 @@ func (c *Client) RemoveDeviceMapping(ctx context.Context, ip string) error {
 	return c.pushAdvancedBlockingConfig(ctx, cfg)
 }
 
+// RemoveGroup deletes a group from the Advanced Blocking config and drops any device
+// mappings that pointed at it. Best-effort cleanup when a profile is deleted; the glue
+// store stays the source of truth either way.
+func (c *Client) RemoveGroup(ctx context.Context, groupName string) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	cfg, err := c.fetchAdvancedBlockingConfig(ctx)
+	if err != nil {
+		return err
+	}
+	groups, _ := cfg["groups"].([]any)
+	kept := make([]any, 0, len(groups))
+	for _, g := range groups {
+		if gm, ok := g.(map[string]any); ok {
+			if name, _ := gm["name"].(string); name == groupName {
+				continue
+			}
+		}
+		kept = append(kept, g)
+	}
+	cfg["groups"] = kept
+	if groupMap, ok := cfg["groupMap"].(map[string]any); ok {
+		for ip, g := range groupMap {
+			if name, _ := g.(string); name == groupName {
+				delete(groupMap, ip)
+			}
+		}
+		cfg["groupMap"] = groupMap
+	}
+	return c.pushAdvancedBlockingConfig(ctx, cfg)
+}
+
 func groupStateToMap(name string, state GroupState) map[string]any {
 	return map[string]any{
 		"name":           name,

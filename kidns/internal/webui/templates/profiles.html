@@ -1,20 +1,117 @@
 {{define "content"}}
 <h1>Profiles</h1>
 <p class="muted">A profile is a ruleset. Allowlists always win over blocklists.</p>
+
+{{if .CanEdit}}
+<section class="profile">
+  <h2>Add a profile</h2>
+  <form method="post" action="/profiles" class="stack">
+    <input type="hidden" name="csrf" value="{{.CSRF}}">
+    <label>Name
+      <input name="name" value="{{.AddProfileName}}" placeholder="e.g. Kids" required>
+    </label>
+    <label>Description <span class="muted">(optional)</span>
+      <input name="description" value="{{.AddProfileDescription}}" placeholder="e.g. tablets and the TV">
+    </label>
+    <label class="check">
+      <input type="checkbox" name="is_unrestricted" value="1"{{if .AddProfileUnrestricted}} checked{{end}}>
+      Unrestricted <span class="muted">(blocking is off for this profile)</span>
+    </label>
+    <fieldset>
+      <legend>Blocklists</legend>
+      {{range .BlocklistCatalog}}
+      <label class="check">
+        <input type="checkbox" name="blocklist_id" value="{{.ID}}"{{if has $.AddProfileBlocklistIDs .ID}} checked{{end}}>
+        {{.Label}} <span class="muted">{{.Category}}</span>
+      </label>
+      {{else}}<p class="muted">No named blocklists in the catalog yet.</p>{{end}}
+    </fieldset>
+    <fieldset>
+      <legend>Allowlists</legend>
+      {{range .AllowlistCatalog}}
+      <label class="check">
+        <input type="checkbox" name="allowlist_id" value="{{.ID}}"{{if has $.AddProfileAllowlistIDs .ID}} checked{{end}}>
+        {{.Label}} <span class="muted">{{.Category}}</span>
+      </label>
+      {{else}}<p class="muted">No named allowlists in the catalog yet.</p>{{end}}
+    </fieldset>
+    <label>Custom blocked domains <span class="muted">(one per line)</span>
+      <textarea name="custom_blocked" rows="3" placeholder="ads.example.com">{{.AddProfileCustomBlocked}}</textarea>
+    </label>
+    <label>Custom allowed domains <span class="muted">(one per line)</span>
+      <textarea name="custom_allowed" rows="3" placeholder="minecraft.net">{{.AddProfileCustomAllowed}}</textarea>
+    </label>
+    <button type="submit">Create profile</button>
+  </form>
+</section>
+{{end}}
+
 {{range .Profiles}}
+{{$row := .}}
 <section class="profile">
   <h2>{{.Name}}{{if .IsUnrestricted}} <span class="pill">unrestricted</span>{{end}}
     <span class="spacer"></span>
     {{if .Blocking}}<span class="pill on">blocking</span>{{else}}<span class="pill off">allowed</span>{{end}}
   </h2>
+  {{if .Description}}<p class="muted">{{.Description}}</p>{{end}}
   <dl>
     <dt>Blocklists</dt><dd>{{range .Blocklists}}<span class="tag">{{.}}</span>{{else}}<span class="muted">none</span>{{end}}{{range .CustomBlocked}}<span class="tag custom">{{.}}</span>{{end}}</dd>
     <dt>Allowlists</dt><dd>{{range .Allowlists}}<span class="tag allow">{{.}}</span>{{else}}<span class="muted">none</span>{{end}}{{range .CustomAllowed}}<span class="tag allow custom">{{.}}</span>{{end}}</dd>
     <dt>Schedule</dt><dd>{{if .Schedule}}{{.Schedule}}{{else}}<span class="muted">always blocked (no allow windows)</span>{{end}}</dd>
     <dt>Devices</dt><dd>{{.DeviceCount}}</dd>
   </dl>
+
+  {{if $.CanEdit}}
+  <details{{if eq .ID $.ProfileEditID}} open{{end}}>
+    <summary>Edit</summary>
+    {{$ids := .BlocklistIDs}}{{$aids := .AllowlistIDs}}
+    {{if eq .ID $.ProfileEditID}}{{$ids = $.ProfileBlocklistIDs}}{{$aids = $.ProfileAllowlistIDs}}{{end}}
+    <form method="post" action="/profiles/{{.ID}}" class="stack">
+      <input type="hidden" name="csrf" value="{{$.CSRF}}">
+      <label>Name
+        <input name="name" value="{{if eq .ID $.ProfileEditID}}{{$.ProfileName}}{{else}}{{.Name}}{{end}}" required>
+      </label>
+      <label>Description
+        <input name="description" value="{{if eq .ID $.ProfileEditID}}{{$.ProfileDescription}}{{else}}{{.Description}}{{end}}">
+      </label>
+      <label class="check">
+        <input type="checkbox" name="is_unrestricted" value="1"{{if eq .ID $.ProfileEditID}}{{if $.ProfileUnrestricted}} checked{{end}}{{else}}{{if .IsUnrestricted}} checked{{end}}{{end}}>
+        Unrestricted <span class="muted">(blocking is off for this profile)</span>
+      </label>
+      <fieldset>
+        <legend>Blocklists</legend>
+        {{range $.BlocklistCatalog}}
+        <label class="check">
+          <input type="checkbox" name="blocklist_id" value="{{.ID}}"{{if has $ids .ID}} checked{{end}}>
+          {{.Label}} <span class="muted">{{.Category}}</span>
+        </label>
+        {{else}}<p class="muted">No named blocklists in the catalog yet.</p>{{end}}
+      </fieldset>
+      <fieldset>
+        <legend>Allowlists</legend>
+        {{range $.AllowlistCatalog}}
+        <label class="check">
+          <input type="checkbox" name="allowlist_id" value="{{.ID}}"{{if has $aids .ID}} checked{{end}}>
+          {{.Label}} <span class="muted">{{.Category}}</span>
+        </label>
+        {{else}}<p class="muted">No named allowlists in the catalog yet.</p>{{end}}
+      </fieldset>
+      <label>Custom blocked domains <span class="muted">(one per line)</span>
+        <textarea name="custom_blocked" rows="3">{{if eq .ID $.ProfileEditID}}{{$.ProfileCustomBlocked}}{{else}}{{join .CustomBlocked "\n"}}{{end}}</textarea>
+      </label>
+      <label>Custom allowed domains <span class="muted">(one per line)</span>
+        <textarea name="custom_allowed" rows="3">{{if eq .ID $.ProfileEditID}}{{$.ProfileCustomAllowed}}{{else}}{{join .CustomAllowed "\n"}}{{end}}</textarea>
+      </label>
+      <button type="submit">Save profile</button>
+    </form>
+    <form method="post" action="/profiles/{{.ID}}/delete" class="inline" onsubmit="return confirm('Delete this profile? Devices must be moved to another profile first.')">
+      <input type="hidden" name="csrf" value="{{$.CSRF}}">
+      <button type="submit" class="danger">Delete profile</button>
+    </form>
+  </details>
+  {{end}}
 </section>
 {{else}}
-<p class="muted">No profiles yet. Create them through the API for now — editing lands in the next phase.</p>
+<p class="muted">No profiles yet.</p>
 {{end}}
 {{end}}

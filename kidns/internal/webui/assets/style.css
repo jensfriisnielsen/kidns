@@ -70,9 +70,14 @@ button.link { background: none; color: var(--muted); padding: 0.25rem; }
 button.link:hover { color: var(--ink); }
 button.danger { background: var(--on); }
 
-form input, form select { font: inherit; padding: 0.4rem 0.5rem; border: 1px solid var(--line); border-radius: 8px; background: var(--panel); color: var(--ink); }
+form input, form select, form textarea { font: inherit; padding: 0.4rem 0.5rem; border: 1px solid var(--line); border-radius: 8px; background: var(--panel); color: var(--ink); }
+form textarea { resize: vertical; }
+form fieldset { border: 1px solid var(--line); border-radius: 8px; padding: 0.4rem 0.75rem 0.6rem; margin: 0; }
+form fieldset legend { font-size: 0.85rem; color: var(--muted); padding: 0 0.25rem; }
 form.stack { display: grid; gap: 0.6rem; max-width: 30rem; margin: 0.5rem 0; }
 form.stack label { display: grid; gap: 0.2rem; font-size: 0.85rem; }
+form.stack label.check { display: flex; align-items: center; gap: 0.4rem; font-size: 0.9rem; }
+form.stack label.check input { margin: 0; }
 form.inline { display: flex; gap: 0.4rem; align-items: center; }
 form.inline button { padding: 0.25rem 0.6rem; }
 details summary { cursor: pointer; color: var(--accent); font-size: 0.9rem; }
