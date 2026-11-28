@@ -356,6 +356,64 @@ users:
 	}
 }
 
+// TestDeviceNamesAreUniqueAndRoundTrip: two devices may not share a name
+// (case-insensitively), and a device's custom name survives a render/apply
+// round trip.
+func TestDeviceNamesAreUniqueAndRoundTrip(t *testing.T) {
+	// Two devices whose names differ only in case are rejected by Validate.
+	if _, err := state.Parse([]byte(`version: 1
+settings: {kill_switch: {active: false}}
+profiles: []
+devices:
+  - {name: Lea iPad, ip: "[IP_ADDRESS]"}
+  - {name: lea ipad, ip: "[IP_ADDRESS_TWO]"}
+users: []
+`)); err == nil {
+		t.Fatal("a document with a case-insensitive duplicate device name should not validate")
+	}
+
+	// A custom name survives the round trip.
+	st := openStore(t)
+	doc, err := state.Parse([]byte(`version: 1
+settings: {kill_switch: {active: false}}
+profiles:
+  - {name: kids, technitium_group: kids}
+devices:
+  - {name: "Lea's iPad", ip: "[IP_ADDRESS]", profile: kids}
+users: []
+`))
+	if err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	if err := state.Apply(st, doc); err != nil {
+		t.Fatalf("apply: %v", err)
+	}
+	snap, err := state.Snapshot(st)
+	if err != nil {
+		t.Fatalf("snapshot: %v", err)
+	}
+	out, err := state.Render(snap)
+	if err != nil {
+		t.Fatalf("render: %v", err)
+	}
+	mustContain(t, string(out), "Lea's iPad")
+
+	again, err := state.Parse(out)
+	if err != nil {
+		t.Fatalf("reparse: %v", err)
+	}
+	if err := state.Apply(st, again); err != nil {
+		t.Fatalf("re-apply: %v", err)
+	}
+	devices, err := st.ListDevices()
+	if err != nil || len(devices) != 1 {
+		t.Fatalf("devices = %v (%v), want 1", devices, err)
+	}
+	if devices[0].Name != "Lea's iPad" {
+		t.Fatalf("device name = %q, want %q", devices[0].Name, "Lea's iPad")
+	}
+}
+
 // TestCommitterCommitsOnlyOnChange exercises the git plumbing against a real
 // local repository (no network): the first Commit creates and pushes a commit,
 // an identical second Commit is a no-op.

@@ -53,8 +53,12 @@ func Apply(st *store.Store, d *Document) error {
 	}
 
 	for _, dv := range d.Devices {
+		name := dv.Name
+		if name == "" {
+			name = dv.IP
+		}
 		data.Devices = append(data.Devices, store.ImportDevice{
-			Name:        dv.Name,
+			Name:        name,
 			IP:          dv.IP,
 			MAC:         dv.MAC,
 			ProfileName: dv.Profile,

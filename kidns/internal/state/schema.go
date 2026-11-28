@@ -408,10 +408,15 @@ func Validate(d *Document) error {
 	}
 
 	seenDevice := map[string]bool{}
+	seenName := map[string]bool{}
 	for _, dv := range d.Devices {
 		if dv.Name == "" {
 			return fmt.Errorf("a device is missing its name")
 		}
+		if seenName[strings.ToLower(dv.Name)] {
+			return fmt.Errorf("two devices share the name %q", dv.Name)
+		}
+		seenName[strings.ToLower(dv.Name)] = true
 		// A device may deliberately have no profile of its own.
 		if dv.Profile != "" && !seenProfile[dv.Profile] {
 			return fmt.Errorf("device %q references undefined profile %q", dv.Name, dv.Profile)
