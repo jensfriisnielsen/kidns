@@ -55,6 +55,11 @@ type Config struct {
 	DefaultRole    string // "admin" or "user"
 	DefaultProfile string // empty = none
 
+	// Tailscale (optional). When a token is set the discovery list is enriched
+	// with device names from the tailnet.
+	TailscaleAPIToken string
+	TailscaleTailnet  string
+
 	CredentialsFile string
 }
 
@@ -87,6 +92,8 @@ func Load(args []string) (*Config, error) {
 	oidcAdminGroup := fs.String("oidc-admin-group", envOr("GLUE_OIDC_ADMIN_GROUP", ""), "IdP group whose members are admins (empty = nobody is admin via OIDC)")
 	defaultRole := fs.String("default-role", envOr("GLUE_DEFAULT_ROLE", "user"), "role for a NEW user (admin or user); an OIDC admin group still wins")
 	defaultProfile := fs.String("default-profile", envOr("GLUE_DEFAULT_PROFILE", envOr("GLUE_OIDC_DEFAULT_PROFILE", "")), "profile for a NEW user (empty = none; exact profile name)")
+	tailscaleToken := fs.String("tailscale-api-token", envOr("GLUE_TAILSCALE_API_TOKEN", ""), "read-only Tailscale API token (devices:read) used to name discovered devices (empty = disabled)")
+	tailscaleTailnet := fs.String("tailscale-tailnet", envOr("GLUE_TAILSCALE_TAILNET", "-"), "tailnet to list devices from ('-' = the token's own tailnet)")
 
 	if err := fs.Parse(args); err != nil {
 		return nil, err
@@ -133,6 +140,8 @@ func Load(args []string) (*Config, error) {
 		OIDCAdminGroup:            *oidcAdminGroup,
 		DefaultRole:               *defaultRole,
 		DefaultProfile:            *defaultProfile,
+		TailscaleAPIToken:         *tailscaleToken,
+		TailscaleTailnet:          *tailscaleTailnet,
 		CredentialsFile:           *credentialsFile,
 	}
 

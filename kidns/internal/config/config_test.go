@@ -17,6 +17,10 @@ func baseEnv(t *testing.T) {
 	t.Setenv("OIDC_CLIENT_SECRET", "")
 	t.Setenv("GLUE_OIDC_CLIENT_SECRET", "")
 	t.Setenv("GLUE_OIDC_CLIENT_SECRET_PATH", "")
+	// The Tailscale knobs are optional; clear any inherited value so the default
+	// cases below are deterministic.
+	os.Unsetenv("GLUE_TAILSCALE_API_TOKEN")
+	os.Unsetenv("GLUE_TAILSCALE_TAILNET")
 }
 
 func writeFile(t *testing.T, path, body string) {
@@ -79,5 +83,34 @@ func TestOIDCSecretPathUnreadableIsFatal(t *testing.T) {
 
 	if _, err := Load(nil); err == nil {
 		t.Fatal("expected an error for an unreadable GLUE_OIDC_CLIENT_SECRET_PATH")
+	}
+}
+
+// The Tailscale read token is optional: unset means "disabled" (empty token) and
+// the tailnet defaults to "-" (the token's own tailnet).
+func TestTailscaleKnobsReadFromEnvAndDefault(t *testing.T) {
+	baseEnv(t)
+	cfg, err := Load(nil)
+	if err != nil {
+		t.Fatalf("load: %v", err)
+	}
+	if cfg.TailscaleAPIToken != "" {
+		t.Fatalf("token = %q, want empty by default", cfg.TailscaleAPIToken)
+	}
+	if cfg.TailscaleTailnet != "-" {
+		t.Fatalf("tailnet = %q, want \"-\" by default", cfg.TailscaleTailnet)
+	}
+
+	t.Setenv("GLUE_TAILSCALE_API_TOKEN", "ts-tok")
+	t.Setenv("GLUE_TAILSCALE_TAILNET", "example.ts.net")
+	cfg, err = Load(nil)
+	if err != nil {
+		t.Fatalf("load: %v", err)
+	}
+	if cfg.TailscaleAPIToken != "ts-tok" {
+		t.Fatalf("token = %q, want ts-tok", cfg.TailscaleAPIToken)
+	}
+	if cfg.TailscaleTailnet != "example.ts.net" {
+		t.Fatalf("tailnet = %q, want example.ts.net", cfg.TailscaleTailnet)
 	}
 }
