@@ -53,10 +53,6 @@ type Options struct {
 	OIDC           *oidc.Provider // nil = single-sign-on disabled
 	DefaultRole    string         // role for a new user when nothing else sets one ("" = user)
 	DefaultProfile string         // profile for a new user (empty = none)
-	// TrustedProxies lists the CIDRs (or bare addresses) of reverse proxies whose
-	// X-Forwarded-For may be believed. Empty means "believe nobody", which is right
-	// when clients reach the service directly.
-	TrustedProxies []string
 }
 
 // UI serves the HTML front end.
@@ -70,9 +66,6 @@ type UI struct {
 	oidc           *oidc.Provider
 	defaultRole    string
 	defaultProfile string
-
-	// trustedProxies are the parsed TrustedProxies CIDRs; see clientIP.
-	trustedProxies []*net.IPNet
 
 	pages  map[string]*template.Template
 	static http.Handler
@@ -149,10 +142,6 @@ func New(opt Options) (*UI, error) {
 	if err != nil {
 		return nil, err
 	}
-	trusted, err := parseProxies(opt.TrustedProxies)
-	if err != nil {
-		return nil, err
-	}
 	u := &UI{
 		st:             opt.Store,
 		tc:             opt.Technitium,
@@ -162,39 +151,11 @@ func New(opt Options) (*UI, error) {
 		oidc:           opt.OIDC,
 		defaultRole:    opt.DefaultRole,
 		defaultProfile: opt.DefaultProfile,
-		trustedProxies: trusted,
 		pages:          pages,
 		static:         http.FileServer(http.FS(assets)),
 	}
 	u.routes()
 	return u, nil
-}
-
-// parseProxies turns the configured trusted-proxy entries (CIDRs, or bare
-// addresses which are read as a single host) into networks. A bad entry is a
-// startup error rather than a silent "trust everything".
-func parseProxies(entries []string) ([]*net.IPNet, error) {
-	var out []*net.IPNet
-	for _, e := range entries {
-		e = strings.TrimSpace(e)
-		if e == "" {
-			continue
-		}
-		if _, n, err := net.ParseCIDR(e); err == nil {
-			out = append(out, n)
-			continue
-		}
-		ip := net.ParseIP(e)
-		if ip == nil {
-			return nil, fmt.Errorf("trusted proxy %q is neither an address nor a CIDR", e)
-		}
-		bits := 32
-		if ip.To4() == nil {
-			bits = 128
-		}
-		out = append(out, &net.IPNet{IP: ip, Mask: net.CIDRMask(bits, bits)})
-	}
-	return out, nil
 }
 
 func (u *UI) ServeHTTP(w http.ResponseWriter, r *http.Request) { u.mux.ServeHTTP(w, r) }
@@ -303,50 +264,6 @@ func (u *UI) validCSRF(r *http.Request) bool {
 		return false
 	}
 	return subtle.ConstantTimeCompare([]byte(got), []byte(sess.CSRF)) == 1
-}
-
-// clientIP returns the address a request really came from.
-//
-// Behind a reverse proxy (mon serves this UI through Traefik, from a podman
-// container) r.RemoteAddr is the PROXY's address, so every sign-in looked like it
-// came from the proxy - which is how login-time device adoption silently
-// mis-attributed addresses. When the immediate peer is a configured trusted proxy
-// the address comes from X-Forwarded-For instead: right-most entry first, skipping
-// hops that are themselves trusted proxies. The header is never believed from an
-// untrusted peer, because the port is reachable directly over the tailnet and this
-// address decides which device a person's sign-in claims.
-func (u *UI) clientIP(r *http.Request) net.IP {
-	peer := remoteIP(r.RemoteAddr)
-	if peer == nil || !u.trustsProxy(peer) {
-		return peer
-	}
-	parts := strings.Split(strings.Join(r.Header.Values("X-Forwarded-For"), ","), ",")
-	for i := len(parts) - 1; i >= 0; i-- {
-		ip := net.ParseIP(strings.TrimSpace(parts[i]))
-		if ip == nil || u.trustsProxy(ip) {
-			continue
-		}
-		return ip
-	}
-	return peer
-}
-
-// remoteIP parses the host part of an http.Request RemoteAddr ("host:port").
-func remoteIP(remoteAddr string) net.IP {
-	host, _, err := net.SplitHostPort(remoteAddr)
-	if err != nil {
-		host = remoteAddr
-	}
-	return net.ParseIP(host)
-}
-
-func (u *UI) trustsProxy(ip net.IP) bool {
-	for _, n := range u.trustedProxies {
-		if n.Contains(ip) {
-			return true
-		}
-	}
-	return false
 }
 
 // mayEditProfile reports whether the signed-in person may change a profile: an
@@ -502,7 +419,6 @@ func (u *UI) loginSubmit(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	auth.SetCookie(w, token)
-	u.recordLogin(r, sessUser)
 
 	next := r.PostFormValue("next")
 	if next == "" || !strings.HasPrefix(next, "/") {
@@ -589,7 +505,6 @@ func (u *UI) oidcCallback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	auth.SetCookie(w, token)
-	u.recordLogin(r, user.Username)
 	http.Redirect(w, r, "/", http.StatusSeeOther)
 }
 
@@ -661,100 +576,6 @@ func randomState() (string, error) {
 		return "", err
 	}
 	return hex.EncodeToString(buf), nil
-}
-
-// recordLogin remembers where a user signed in from, and adopts that address as
-// their device if nothing owns it yet - the "auto-discovered on login" path.
-// Only addresses on our own networks are considered; a phone on mobile data is
-// ignored so it can never become a device's home address. The address itself comes
-// from clientIP, which knows about the reverse proxy in front of the UI.
-func (u *UI) recordLogin(r *http.Request, username string) {
-	ip := u.clientIP(r)
-	if ip == nil || !netx.IsLAN(ip) {
-		return
-	}
-	ipStr := ip.String()
-
-	user, err := u.st.GetUserByUsername(username)
-	if err != nil {
-		return // break-glass admin may have no row of its own
-	}
-	if err := u.st.RecordSourceIP(user.ID, ipStr, time.Now()); err != nil {
-		log.Printf("webui: recording source IP for %s: %v", username, err)
-	}
-
-	u.adoptDevice(r.Context(), ipStr, user)
-}
-
-// adoptDevice binds a signing-in person to the address they came from, so a
-// device ends up assigned to whoever uses it without anyone filling in a form:
-//
-//   - an address nobody has claimed becomes a new device named after the address
-//     itself, owned by the person, on their default profile;
-//   - an address that already has a device CLAIMS that device for them - but only
-//     when it has no owner, because a device deliberately assigned to someone else
-//     is never taken away by a login;
-//   - a person with no profile of their own falls back to the service default
-//     profile, and a device with no profile at all is left unmapped in Technitium
-//     (unfiltered) rather than guessed at.
-func (u *UI) adoptDevice(ctx context.Context, ipStr string, user *store.User) {
-	existing, err := u.st.GetDeviceByIP(ipStr)
-	switch {
-	case err == nil:
-		if existing.Owner == "" {
-			existing.Owner = user.Username
-			if err := u.st.UpdateDevice(existing); err != nil {
-				log.Printf("webui: claiming device %s for %s: %v", ipStr, user.Username, err)
-				return
-			}
-			log.Printf("webui: device %s (%s) now belongs to %s", existing.Name, ipStr, user.Username)
-		}
-		return
-	case !errors.Is(err, store.ErrNotFound):
-		log.Printf("webui: looking up device %s: %v", ipStr, err)
-		return
-	}
-
-	// The device is named after its address: that is the key everything else is
-	// matched on, and it is what someone would type to find it. The name can be
-	// changed on the Devices page afterwards.
-	dev := &store.Device{Name: ipStr, IP: ipStr, Owner: user.Username}
-	profile := u.profileForUser(user)
-	if profile != nil {
-		dev.ProfileID = profile.ID
-	}
-	if err := u.st.CreateDevice(dev); err != nil {
-		log.Printf("webui: adopting device %s: %v", ipStr, err)
-		return
-	}
-	if profile == nil {
-		log.Printf("webui: adopted device %s for %s with no profile; it is unfiltered until one is set", ipStr, user.Username)
-		return
-	}
-	if err := u.tc.SetDeviceMapping(ctx, ipStr, profile.TechnitiumGroup); err != nil {
-		log.Printf("webui: device %s saved, but mapping it in Technitium failed: %v", ipStr, err)
-	}
-}
-
-// profileForUser resolves the profile a person's newly adopted device starts on:
-// their own default profile, then the service-wide default profile, then nothing
-// (the device stays unfiltered until someone points it at a profile).
-func (u *UI) profileForUser(user *store.User) *store.Profile {
-	if user.ProfileID != nil {
-		if p, err := u.st.GetProfile(*user.ProfileID); err == nil {
-			return p
-		} else if !errors.Is(err, store.ErrNotFound) {
-			log.Printf("webui: reading %s's default profile: %v", user.Username, err)
-		}
-	}
-	if u.defaultProfile != "" {
-		p, err := u.profileByName(u.defaultProfile)
-		if err == nil {
-			return p
-		}
-		log.Printf("webui: service default profile %q unusable: %v", u.defaultProfile, err)
-	}
-	return nil
 }
 
 // sessionUserID resolves the signed-in person to their user id, or 0 for an
@@ -1887,9 +1708,9 @@ func (u *UI) usersPage(w http.ResponseWriter, r *http.Request) {
 	u.renderUsers(w, r, http.StatusOK, page{})
 }
 
-// renderUsers loads the people, their profiles and their seen-from addresses, then
-// renders the page. The role write handler calls it again (with an Error) on a rejected
-// submission so the page stays consistent instead of losing the action silently.
+// renderUsers loads the people and their profiles, then renders the page. The role
+// write handler calls it again (with an Error) on a rejected submission so the page
+// stays consistent instead of losing the action silently.
 func (u *UI) renderUsers(w http.ResponseWriter, r *http.Request, status int, p page) {
 	users, err := u.st.ListUsers()
 	if err != nil {
@@ -1938,14 +1759,6 @@ func (u *UI) renderUsers(w http.ResponseWriter, r *http.Request, status int, p p
 				ID: o.Profile.ID, Name: o.Profile.Name, IsDefault: o.IsDefault,
 			})
 			row.OwnedIDs = append(row.OwnedIDs, o.Profile.ID)
-		}
-		ips, err := u.st.ListSourceIPs(uu.ID)
-		if err != nil {
-			u.fail(w, r, err)
-			return
-		}
-		for _, s := range ips {
-			row.SourceIPs = append(row.SourceIPs, sourceIPRow{IP: s.IP, LastSeen: s.LastSeen})
 		}
 		rows = append(rows, row)
 	}
@@ -2150,7 +1963,6 @@ type userRow struct {
 	Username    string
 	Role        string
 	DeviceCount int
-	SourceIPs   []sourceIPRow
 
 	// OwnedProfiles is what this person owns, with the default flagged;
 	// DefaultProfile (and its id) is the one their newly adopted devices start on.
@@ -2169,11 +1981,6 @@ type ownedProfileRow struct {
 	ID        int64
 	Name      string
 	IsDefault bool
-}
-
-type sourceIPRow struct {
-	IP       string
-	LastSeen time.Time
 }
 
 func (u *UI) profileRows(r *http.Request, now time.Time) ([]profileRow, int, error) {

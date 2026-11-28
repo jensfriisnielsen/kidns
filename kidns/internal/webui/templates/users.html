@@ -4,7 +4,7 @@
   a device can be put on a profile by its owner (and administrators). The <em>default</em> profile is the one
   a device starts on when the person first signs in from it.</p>
 <table>
-  <thead><tr><th>Person</th><th>Role</th><th>Profiles</th><th>Devices</th><th>Seen at</th></tr></thead>
+  <thead><tr><th>Person</th><th>Role</th><th>Profiles</th><th>Devices</th></tr></thead>
   <tbody>
   {{range .Users}}
     {{$row := .}}
@@ -55,12 +55,9 @@
         {{end}}
       </td>
       <td data-label="Devices">{{.DeviceCount}}</td>
-      <td data-label="Seen at">
-        {{range .SourceIPs}}<span class="tag" title="last seen {{.LastSeen.Format "2006-01-02 15:04"}}">{{.IP}}</span>{{else}}<span class="muted">—</span>{{end}}
-      </td>
     </tr>
   {{else}}
-    <tr><td colspan="5" class="muted">No people yet. Sign-in provisioning and OIDC logins fill this in.</td></tr>
+    <tr><td colspan="4" class="muted">No people yet. Sign-in provisioning and OIDC logins fill this in.</td></tr>
   {{end}}
   </tbody>
 </table>
