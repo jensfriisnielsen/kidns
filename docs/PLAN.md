@@ -35,8 +35,28 @@ fetched ref): `cab5848` (this plan's refresh) and `9b0e578` (the mobile polish) 
 `master`, plus `cc40031` (device discovery) on `feat/device-discovery`, and the whole
 **device-assignment / profile-ownership** slice on `feat/profile-owners` (see below), plus
 the **Technitium Advanced Blocking client fix** on `feat/technitium-advanced-blocking`
+(see below), plus the **state-mirror bootstrap fix** on `fix/gitstate-rwpath-optional`
 (see below).
 jaoa pushes and merges; nothing below is live until then.
+
+### The state mirror's work tree must not gate the service (`fix/gitstate-rwpath-optional`, unpushed)
+
+**Turning the mirror on took the whole glue service down.** `glue.nix` rendered
+`ReadWritePaths=<gitState.directory>`, and the documented bootstrap - a host cloning the
+work tree in the unit's `preStart` - necessarily creates that directory only AFTER
+mount-namespace setup. systemd fails the ENTIRE start (`status=226/NAMESPACE ... <dir>:
+No such file or directory`) when a `ReadWritePaths=` entry does not exist, so on mon the
+first start after `mon.kidnsStateSync` was switched on began a permanent restart loop
+(123 restarts in ~15 minutes) and `kidns.jaoa.dk` answered 502: the web UI and the REST
+API went down with the mirror, not because of it.
+
+Fixed by prefixing the entry with `-`, which makes systemd skip a missing path instead of
+refusing to start; the service then comes up and the syncer reports the unusable work
+tree once per tick. Verified in both directions on systemd 262 - the same missing path
+exits `226/NAMESPACE` without the dash and `0/SUCCESS` with it, and a path that DOES
+exist is still writable under `ProtectSystem=strict`. The rendered unit line is
+`ReadWritePaths=-/var/lib/kidns-glue/state`. The VM test now turns the mirror on with no
+work tree present and asserts the unit starts and keeps serving 8080.
 
 ### Technitium Advanced Blocking client — fixed (`feat/technitium-advanced-blocking`, unpushed)
 

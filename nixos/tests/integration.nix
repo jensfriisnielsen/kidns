@@ -34,6 +34,17 @@ pkgs.testers.nixosTest {
     };
     services.kidns-glue.secretsFile = "/etc/kidns-glue/secrets.env";
 
+    # Regression coverage for the state mirror's BOOTSTRAP ORDER: the mirror is on
+    # here while its working tree is deliberately absent - the documented shape, since
+    # a host clones the tree in the unit's own preStart (which runs AFTER mount-namespace
+    # setup). A ReadWritePaths= entry for a path that does not exist makes systemd fail
+    # the WHOLE start with status=226/NAMESPACE, so this used to take the entire service
+    # (web UI + REST API), not just the mirror, permanently down on a fresh host. The
+    # assertions live in the testScript below; a missing work tree must only ever cost
+    # the mirror (one logged error per tick), never the service.
+    services.kidns-glue.gitState.enable = true;
+    services.kidns-glue.gitState.directory = "/var/lib/kidns-glue/state";
+
     # Trivial stub "ntfy" endpoint for step 7 (alert dedup), so the test doesn't need a
     # real ntfy instance.
     systemd.services.ntfy-stub = {
@@ -53,6 +64,24 @@ pkgs.testers.nixosTest {
     machine.wait_for_open_port(53)
     machine.wait_for_open_port(5380)
     machine.wait_for_open_port(8080)
+
+    with subtest("state mirror: an absent work tree must not stop the service"):
+        # The unit is configured with gitState on and a working tree that was never
+        # cloned (see the node config) - the bootstrap order a host actually has, since
+        # it clones in the unit's preStart. systemd must still start the service: a
+        # ReadWritePaths= entry for a path that does not exist used to abort EVERY start
+        # with status=226/NAMESPACE before ExecStartPre could create anything, so the
+        # web UI and the REST API went down with the mirror.
+        machine.fail("test -e /var/lib/kidns-glue/state")
+        machine.succeed("systemctl restart kidns-glue.service")
+        machine.wait_for_unit("kidns-glue.service")
+        machine.wait_for_open_port(8080)
+        machine.sleep(15) # one default gitState.interval past the initial sync
+        machine.succeed("systemctl is-active kidns-glue.service")
+        # Degrade loudly, not silently: the mirror is the only thing allowed to be broken.
+        machine.succeed(
+            "journalctl -u kidns-glue.service --no-pager | grep -q 'state:.*sync failed'"
+        )
 
     with subtest("step 2: Technitium first-run bootstrap"):
         # CONFIRMED: a fresh nixpkgs-packaged Technitium instance accepts the default

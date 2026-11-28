@@ -325,7 +325,18 @@ in
 
         # When the state mirror is on, the working tree lives under StateDirectory
         # (already writable by the DynamicUser) - allow writes to it explicitly.
-        ReadWritePaths = optional cfg.gitState.enable cfg.gitState.directory;
+        #
+        # The leading "-" is load-bearing. systemd FAILS THE WHOLE START
+        # (status=226/NAMESPACE) when a ReadWritePaths= entry does not exist, and
+        # it does that during mount-namespace setup - i.e. BEFORE ExecStartPre.
+        # The documented bootstrap (see `directory` below) is that the host clones
+        # the work tree in the unit's preStart, so the directory is necessarily
+        # missing on the first start: without the dash the service can never come
+        # up at all, and every restart fails the same way - taking the UI and the
+        # REST API down with the mirror. With it, the missing directory is skipped
+        # and the syncer reports the unusable work tree at runtime (one logged
+        # error per tick, non-fatal) instead.
+        ReadWritePaths = optional cfg.gitState.enable "-${cfg.gitState.directory}";
 
         # Hardening, matching the posture of nixpkgs's own technitium-dns-server module.
         NoNewPrivileges = true;
