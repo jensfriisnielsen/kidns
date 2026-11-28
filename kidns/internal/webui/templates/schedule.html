@@ -3,7 +3,7 @@
 <p class="muted">Windows are periods when blocking is <strong>off</strong> for this profile. A window whose start is later than its end wraps past midnight (e.g. 21:00&ndash;06:00 covers the evening and the next morning). No windows at all means blocked always.</p>
 <p><a href="/profiles">&larr; back to profiles</a></p>
 
-{{if .CanEdit}}
+{{if .CanEditProfile}}
 <form method="post" action="/profiles/{{.ScheduleProfileID}}/schedule" class="stack">
   <input type="hidden" name="csrf" value="{{.CSRF}}">
   <table class="grid">
@@ -26,6 +26,6 @@
   <button type="submit">Save schedule</button>
 </form>
 {{else}}
-<p class="muted">You need an administrator account to change the schedule.</p>
+<p class="muted">Only a profile's owners or an administrator can change the schedule.</p>
 {{end}}
 {{end}}

@@ -95,12 +95,15 @@ func (d ListDef) MarshalYAML() (any, error) {
 	return d.Items, nil
 }
 
-// Profile is a named ruleset that devices are assigned to.
+// Profile is a named ruleset that devices are assigned to. Owners are the
+// usernames it belongs to: a profile has one or more owners, and they are the
+// people who may edit it (a profile without owners is administrable only).
 type Profile struct {
 	Name            string           `yaml:"name"`
 	TechnitiumGroup string           `yaml:"technitium_group"`
 	Description     string           `yaml:"description,omitempty"`
 	IsUnrestricted  bool             `yaml:"is_unrestricted,omitempty"`
+	Owners          []string         `yaml:"owners,omitempty"`
 	Blocklists      []string         `yaml:"blocklists,omitempty"`
 	Allowlists      []string         `yaml:"allowlists,omitempty"`
 	CustomBlocked   []string         `yaml:"custom_blocked,omitempty"`
@@ -117,22 +120,26 @@ type ScheduleWindow struct {
 
 // Device is a client, identified by the IP it presents to the DNS server (MAC is
 // metadata only - Technitium is not the DHCP server, so MAC cannot be resolved
-// to an IP automatically).
+// to an IP automatically). Profile is optional: a device with no profile of its
+// own follows its owner's default profile, then the service-wide default.
 type Device struct {
 	Name    string `yaml:"name"`
 	MAC     string `yaml:"mac,omitempty"`
 	IP      string `yaml:"ip"`
 	Owner   string `yaml:"owner,omitempty"`
-	Profile string `yaml:"profile"`
+	Profile string `yaml:"profile,omitempty"`
 }
 
-// User is a person who can log into the UI. Runtime-only fields (SourceIPs) are
-// never written to git.
+// User is a person who can log into the UI. DefaultProfile is the profile they
+// have marked as their default - the one a device they adopt at sign-in starts on
+// - and it must be one they own. Ownership itself lives on the profile (its
+// `owners` list), so the relation is expressed in exactly one place.
+// Runtime-only fields (SourceIPs) are never written to git.
 type User struct {
-	Username  string   `yaml:"username"`
-	Role      string   `yaml:"role,omitempty"`
-	Profile   string   `yaml:"profile,omitempty"`
-	SourceIPs []string `yaml:"source_ips,omitempty"`
+	Username       string   `yaml:"username"`
+	Role           string   `yaml:"role,omitempty"`
+	DefaultProfile string   `yaml:"default_profile,omitempty"`
+	SourceIPs      []string `yaml:"source_ips,omitempty"`
 }
 
 // dayNames is indexed by time.Weekday (Sunday = 0), matching the store schema's
@@ -227,6 +234,7 @@ func (d *Document) normalise() {
 	}
 	for i := range d.Profiles {
 		p := &d.Profiles[i]
+		p.Owners = sortedUniqueCopy(p.Owners)
 		p.Blocklists = sortedUniqueCopy(p.Blocklists)
 		p.Allowlists = sortedUniqueCopy(p.Allowlists)
 		p.CustomBlocked = sortedUniqueCopy(p.CustomBlocked)
@@ -312,8 +320,28 @@ func Validate(d *Document) error {
 		}
 	}
 
+	// People first: a profile lists its owners by username and a person's default
+	// profile must be one they own, so the whole population must be known before
+	// either relation can be checked.
+	seenUser := map[string]bool{}
+	for _, u := range d.Users {
+		if u.Username == "" {
+			return fmt.Errorf("a user is missing its username")
+		}
+		if seenUser[u.Username] {
+			return fmt.Errorf("duplicate user %q", u.Username)
+		}
+		seenUser[u.Username] = true
+		switch u.Role {
+		case "", "admin", "user":
+		default:
+			return fmt.Errorf("user %q has an invalid role %q (want admin or user)", u.Username, u.Role)
+		}
+	}
+
 	seenProfile := map[string]bool{}
 	seenGroup := map[string]bool{}
+	ownedBy := map[string]map[string]bool{} // profile name -> its owner usernames
 	for _, p := range d.Profiles {
 		if p.Name == "" {
 			return fmt.Errorf("a profile is missing its name")
@@ -329,6 +357,16 @@ func Validate(d *Document) error {
 			return fmt.Errorf("duplicate technitium_group %q", p.TechnitiumGroup)
 		}
 		seenGroup[p.TechnitiumGroup] = true
+
+		for _, owner := range p.Owners {
+			if !seenUser[owner] {
+				return fmt.Errorf("profile %q is owned by undefined user %q", p.Name, owner)
+			}
+			if ownedBy[p.Name] == nil {
+				ownedBy[p.Name] = map[string]bool{}
+			}
+			ownedBy[p.Name][owner] = true
+		}
 
 		for _, k := range p.Blocklists {
 			if _, ok := d.Blocklists[k]; !ok {
@@ -355,19 +393,17 @@ func Validate(d *Document) error {
 		}
 	}
 
-	seenUser := map[string]bool{}
+	// A person's default profile must be one they own: that is what makes it a
+	// meaningful default for their newly adopted devices.
 	for _, u := range d.Users {
-		if u.Username == "" {
-			return fmt.Errorf("a user is missing its username")
+		if u.DefaultProfile == "" {
+			continue
 		}
-		if seenUser[u.Username] {
-			return fmt.Errorf("duplicate user %q", u.Username)
+		if !seenProfile[u.DefaultProfile] {
+			return fmt.Errorf("user %q defaults to undefined profile %q", u.Username, u.DefaultProfile)
 		}
-		seenUser[u.Username] = true
-		switch u.Role {
-		case "", "admin", "user":
-		default:
-			return fmt.Errorf("user %q has an invalid role %q (want admin or user)", u.Username, u.Role)
+		if !ownedBy[u.DefaultProfile][u.Username] {
+			return fmt.Errorf("user %q defaults to profile %q, which they do not own", u.Username, u.DefaultProfile)
 		}
 	}
 
@@ -376,10 +412,8 @@ func Validate(d *Document) error {
 		if dv.Name == "" {
 			return fmt.Errorf("a device is missing its name")
 		}
-		if dv.Profile == "" {
-			return fmt.Errorf("device %q is missing its profile", dv.Name)
-		}
-		if !seenProfile[dv.Profile] {
+		// A device may deliberately have no profile of its own.
+		if dv.Profile != "" && !seenProfile[dv.Profile] {
 			return fmt.Errorf("device %q references undefined profile %q", dv.Name, dv.Profile)
 		}
 		if dv.Owner != "" && !seenUser[dv.Owner] {

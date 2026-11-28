@@ -1,16 +1,11 @@
 package state
 
 import (
-	"errors"
 	"sort"
 	"strings"
 
 	"github.com/jensfriisnielsen/kidns/internal/store"
 )
-
-// ErrUnsupported is returned when a document carries data this build cannot yet
-// persist, so an import never silently drops it.
-var ErrUnsupported = errors.New("unsupported state document content")
 
 // Apply replaces the store's policy state with the document in a single
 // transaction. It is a full replace, not a merge, so it is also idempotent.
@@ -37,6 +32,7 @@ func Apply(st *store.Store, d *Document) error {
 			TechnitiumGroup: p.TechnitiumGroup,
 			Description:     p.Description,
 			IsUnrestricted:  p.IsUnrestricted,
+			Owners:          p.Owners,
 			CustomBlocked:   p.CustomBlocked,
 			CustomAllowed:   p.CustomAllowed,
 			BlocklistKeys:   p.Blocklists,
@@ -68,9 +64,9 @@ func Apply(st *store.Store, d *Document) error {
 
 	for _, u := range d.Users {
 		data.Users = append(data.Users, store.ImportUser{
-			Username:    u.Username,
-			Role:        u.Role,
-			ProfileName: u.Profile,
+			Username:       u.Username,
+			Role:           u.Role,
+			DefaultProfile: u.DefaultProfile,
 		})
 	}
 

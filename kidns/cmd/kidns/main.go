@@ -318,7 +318,7 @@ func runPasswd(args []string) error {
 	password := fs.String("password", "", "the password (prefer --password-stdin so it stays out of the shell history)")
 	passwordStdin := fs.Bool("password-stdin", false, "read the password from stdin")
 	role := fs.String("role", "", "role for a NEW user: admin or user (default user)")
-	profile := fs.String("profile", "", "default profile name for a NEW user")
+	profile := fs.String("profile", "", "the user's default profile (they also become one of its owners)")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}

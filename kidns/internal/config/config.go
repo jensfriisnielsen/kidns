@@ -6,6 +6,7 @@ import (
 	"bufio"
 	"flag"
 	"fmt"
+	"net"
 	"os"
 	"strings"
 	"time"
@@ -55,6 +56,16 @@ type Config struct {
 	DefaultRole    string // "admin" or "user"
 	DefaultProfile string // empty = none
 
+	// TrustedProxies are the reverse proxies whose X-Forwarded-For may be
+	// believed: comma-separated CIDRs, or bare addresses. Empty means "believe
+	// nobody", which is right when clients reach the service directly.
+	//
+	// The web UI uses it to see the REAL client address. Behind Traefik (how mon
+	// serves kidns.jaoa.dk) r.RemoteAddr is the proxy's own address, so without
+	// this every sign-in looks like it came from the proxy and the login-time
+	// device adoption mis-attributes addresses.
+	TrustedProxies []string
+
 	CredentialsFile string
 }
 
@@ -87,6 +98,7 @@ func Load(args []string) (*Config, error) {
 	oidcAdminGroup := fs.String("oidc-admin-group", envOr("GLUE_OIDC_ADMIN_GROUP", ""), "IdP group whose members are admins (empty = nobody is admin via OIDC)")
 	defaultRole := fs.String("default-role", envOr("GLUE_DEFAULT_ROLE", "user"), "role for a NEW user (admin or user); an OIDC admin group still wins")
 	defaultProfile := fs.String("default-profile", envOr("GLUE_DEFAULT_PROFILE", envOr("GLUE_OIDC_DEFAULT_PROFILE", "")), "profile for a NEW user (empty = none; exact profile name)")
+	trustedProxies := fs.String("trusted-proxies", envOr("GLUE_TRUSTED_PROXIES", ""), "comma-separated CIDRs (or addresses) of reverse proxies whose X-Forwarded-For may be believed (empty = trust nobody)")
 
 	if err := fs.Parse(args); err != nil {
 		return nil, err
@@ -94,6 +106,11 @@ func Load(args []string) (*Config, error) {
 
 	if *defaultRole != "admin" && *defaultRole != "user" {
 		return nil, fmt.Errorf("--default-role must be \"admin\" or \"user\", got %q", *defaultRole)
+	}
+
+	proxies, err := splitProxies(*trustedProxies)
+	if err != nil {
+		return nil, err
 	}
 
 	scheduleTickDur, err := time.ParseDuration(*scheduleTick)
@@ -133,6 +150,7 @@ func Load(args []string) (*Config, error) {
 		OIDCAdminGroup:            *oidcAdminGroup,
 		DefaultRole:               *defaultRole,
 		DefaultProfile:            *defaultProfile,
+		TrustedProxies:            proxies,
 		CredentialsFile:           *credentialsFile,
 	}
 
@@ -188,6 +206,24 @@ func Load(args []string) (*Config, error) {
 	}
 
 	return cfg, nil
+}
+
+// splitProxies parses the comma-separated trusted-proxy list. Each entry must be
+// a CIDR or a bare address (read as a single host); a bad entry fails startup
+// rather than silently trusting nothing - or everything.
+func splitProxies(spec string) ([]string, error) {
+	var out []string
+	for _, part := range strings.Split(spec, ",") {
+		part = strings.TrimSpace(part)
+		if part == "" {
+			continue
+		}
+		if _, _, err := net.ParseCIDR(part); err != nil && net.ParseIP(part) == nil {
+			return nil, fmt.Errorf("--trusted-proxies entry %q is neither an address nor a CIDR", part)
+		}
+		out = append(out, part)
+	}
+	return out, nil
 }
 
 func envOr(key, def string) string {

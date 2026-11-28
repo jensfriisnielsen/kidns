@@ -18,6 +18,11 @@ const (
 // User is a person who can sign in. Identity comes from OIDC (OIDCSubject) with
 // an optional local password (PasswordHash) as break-glass; neither is ever
 // exported to the git state document.
+//
+// ProfileID is the person's DEFAULT profile - the one a device they adopt at
+// sign-in starts on. It is not a column any more: it is the `is_default` row in
+// profile_owners, joined in by every read (see userSelect). The person's full set
+// of profiles is what they own (ListUserProfiles).
 type User struct {
 	ID           int64  `json:"id"`
 	Username     string `json:"username"`
@@ -30,7 +35,11 @@ type User struct {
 	UpdatedAt time.Time `json:"updated_at"`
 }
 
-const userColumns = "id, username, role, profile_id, oidc_subject, password_hash, created_at, updated_at"
+// userSelect is the one SELECT every user read uses: the user's columns plus the
+// profile they have marked as their default. Keeping it in one place is what lets
+// scanUser stay a plain eight-column Scan.
+const userSelect = `SELECT u.id, u.username, u.role, d.profile_id, u.oidc_subject, u.password_hash, u.created_at, u.updated_at
+	 FROM users u LEFT JOIN profile_owners d ON d.user_id = u.id AND d.is_default = 1`
 
 func scanUser(row interface {
 	Scan(dest ...any) error
@@ -59,15 +68,18 @@ func scanUser(row interface {
 	return &u, nil
 }
 
+// CreateUser inserts a person. A non-nil ProfileID records that profile as owned
+// and default for them, so a caller that knows the person's starting profile (the
+// first-OIDC-login provisioning path) needs no second call.
 func (s *Store) CreateUser(u *User) error {
 	if u.Role == "" {
 		u.Role = RoleUser
 	}
 	now := formatTime(time.Now())
 	res, err := s.db.Exec(
-		`INSERT INTO users (username, role, profile_id, oidc_subject, password_hash, created_at, updated_at)
-		 VALUES (?, ?, ?, ?, ?, ?, ?)`,
-		u.Username, u.Role, nullInt64(u.ProfileID), nullIfEmpty(u.OIDCSubject), u.PasswordHash, now, now,
+		`INSERT INTO users (username, role, oidc_subject, password_hash, created_at, updated_at)
+		 VALUES (?, ?, ?, ?, ?, ?)`,
+		u.Username, u.Role, nullIfEmpty(u.OIDCSubject), u.PasswordHash, now, now,
 	)
 	if err != nil {
 		return err
@@ -79,11 +91,14 @@ func (s *Store) CreateUser(u *User) error {
 	u.ID = id
 	u.CreatedAt, _ = parseTime(now)
 	u.UpdatedAt = u.CreatedAt
+	if u.ProfileID != nil {
+		return s.AddProfileOwner(*u.ProfileID, u.ID)
+	}
 	return nil
 }
 
 func (s *Store) GetUser(id int64) (*User, error) {
-	u, err := scanUser(s.db.QueryRow(`SELECT `+userColumns+` FROM users WHERE id = ?`, id))
+	u, err := scanUser(s.db.QueryRow(userSelect+` WHERE u.id = ?`, id))
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -91,7 +106,7 @@ func (s *Store) GetUser(id int64) (*User, error) {
 }
 
 func (s *Store) GetUserByUsername(username string) (*User, error) {
-	u, err := scanUser(s.db.QueryRow(`SELECT `+userColumns+` FROM users WHERE username = ?`, username))
+	u, err := scanUser(s.db.QueryRow(userSelect+` WHERE u.username = ?`, username))
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -102,7 +117,7 @@ func (s *Store) GetUserByOIDCSubject(subject string) (*User, error) {
 	if subject == "" {
 		return nil, ErrNotFound
 	}
-	u, err := scanUser(s.db.QueryRow(`SELECT `+userColumns+` FROM users WHERE oidc_subject = ?`, subject))
+	u, err := scanUser(s.db.QueryRow(userSelect+` WHERE u.oidc_subject = ?`, subject))
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -110,7 +125,7 @@ func (s *Store) GetUserByOIDCSubject(subject string) (*User, error) {
 }
 
 func (s *Store) ListUsers() ([]User, error) {
-	rows, err := s.db.Query(`SELECT ` + userColumns + ` FROM users ORDER BY username`)
+	rows, err := s.db.Query(userSelect + ` ORDER BY u.username`)
 	if err != nil {
 		return nil, err
 	}
@@ -127,19 +142,27 @@ func (s *Store) ListUsers() ([]User, error) {
 	return out, rows.Err()
 }
 
+// UpdateUser writes a person's own columns. Their profile set is managed through
+// AddProfileOwner/SetUserProfiles instead: a non-nil ProfileID is recorded as
+// their default (the provisioning path relies on that), a nil one leaves the
+// existing ownership alone rather than silently clearing it.
 func (s *Store) UpdateUser(u *User) error {
 	if u.Role == "" {
 		u.Role = RoleUser
 	}
 	now := formatTime(time.Now())
 	_, err := s.db.Exec(
-		`UPDATE users SET username = ?, role = ?, profile_id = ?, oidc_subject = ?, password_hash = ?, updated_at = ? WHERE id = ?`,
-		u.Username, u.Role, nullInt64(u.ProfileID), nullIfEmpty(u.OIDCSubject), u.PasswordHash, now, u.ID,
+		`UPDATE users SET username = ?, role = ?, oidc_subject = ?, password_hash = ?, updated_at = ? WHERE id = ?`,
+		u.Username, u.Role, nullIfEmpty(u.OIDCSubject), u.PasswordHash, now, u.ID,
 	)
-	if err == nil {
-		u.UpdatedAt, _ = parseTime(now)
+	if err != nil {
+		return err
 	}
-	return err
+	u.UpdatedAt, _ = parseTime(now)
+	if u.ProfileID != nil {
+		return s.SetUserDefaultProfile(u.ID, *u.ProfileID)
+	}
+	return nil
 }
 
 func (s *Store) DeleteUser(id int64) error {
@@ -225,8 +248,10 @@ func (s *Store) ForgetSourceIP(userID int64, ip string) error {
 // it, which is how a device's owner can be inferred from the network.
 func (s *Store) GetUserBySourceIP(ip string) (*User, error) {
 	u, err := scanUser(s.db.QueryRow(
-		`SELECT `+prefixColumns("u", userColumns)+`
-		 FROM user_source_ips s JOIN users u ON u.id = s.user_id
+		`SELECT u.id, u.username, u.role, d.profile_id, u.oidc_subject, u.password_hash, u.created_at, u.updated_at
+		 FROM user_source_ips s
+		 JOIN users u ON u.id = s.user_id
+		 LEFT JOIN profile_owners d ON d.user_id = u.id AND d.is_default = 1
 		 WHERE s.ip = ? ORDER BY s.last_seen DESC LIMIT 1`, ip))
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
@@ -243,38 +268,17 @@ func nullInt64(v *int64) any {
 	return *v
 }
 
+// nullID maps the house convention "0 means no profile" onto a NULL column.
+func nullID(v int64) any {
+	if v == 0 {
+		return nil
+	}
+	return v
+}
+
 func nullIfEmpty(s string) any {
 	if s == "" {
 		return nil
 	}
 	return s
-}
-
-// prefixColumns qualifies a comma-separated column list with a table alias.
-func prefixColumns(alias, cols string) string {
-	out := make([]string, 0, 8)
-	start := 0
-	for i := 0; i <= len(cols); i++ {
-		if i == len(cols) || cols[i] == ',' {
-			col := cols[start:i]
-			start = i + 1
-			trimmed := ""
-			for _, r := range col {
-				if r != ' ' {
-					trimmed += string(r)
-				}
-			}
-			if trimmed != "" {
-				out = append(out, fmt.Sprintf("%s.%s", alias, trimmed))
-			}
-		}
-	}
-	joined := ""
-	for i, c := range out {
-		if i > 0 {
-			joined += ", "
-		}
-		joined += c
-	}
-	return joined
 }

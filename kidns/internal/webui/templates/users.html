@@ -1,10 +1,13 @@
 {{define "content"}}
 <h1>People</h1>
-<p class="muted">Each person can own devices and have a default profile. Administrators set roles here; everyone else is a plain user.</p>
+<p class="muted">A person owns profiles and devices. A profile can be changed by its owners (and administrators);
+  a device can be put on a profile by its owner (and administrators). The <em>default</em> profile is the one
+  a device starts on when the person first signs in from it.</p>
 <table>
-  <thead><tr><th>Person</th><th>Role</th><th>Default profile</th><th>Devices</th><th>Seen at</th></tr></thead>
+  <thead><tr><th>Person</th><th>Role</th><th>Profiles</th><th>Devices</th><th>Seen at</th></tr></thead>
   <tbody>
   {{range .Users}}
+    {{$row := .}}
     <tr>
       <td data-label="Person"><strong>{{.Username}}</strong></td>
       <td data-label="Role">
@@ -19,7 +22,38 @@
         </form>
         {{else}}{{if eq .Role "admin"}}<span class="pill">admin</span>{{else}}user{{end}}{{end}}
       </td>
-      <td data-label="Default profile">{{if .Profile}}{{.Profile}}{{else}}<span class="muted">—</span>{{end}}</td>
+      <td data-label="Profiles">
+        {{range .OwnedProfiles}}<span class="tag{{if .IsDefault}} on{{end}}" title="{{if .IsDefault}}default profile{{else}}owned{{end}}">{{.Name}}</span>{{else}}<span class="muted">—</span>{{end}}
+
+        {{if .CanSetOwnership}}
+        <form method="post" action="/users/{{.ID}}/profiles" class="stack">
+          <input type="hidden" name="csrf" value="{{$.CSRF}}">
+          <fieldset>
+            <legend>Owns</legend>
+            {{range $.ProfileOptions}}
+            <label class="check">
+              <input type="checkbox" name="profile_id" value="{{.ID}}"{{if has $row.OwnedIDs .ID}} checked{{end}}> {{.Name}}
+            </label>
+            {{else}}<p class="muted">No profiles yet.</p>{{end}}
+          </fieldset>
+          <label>Default profile
+            <select name="default_profile_id">
+              <option value="">— none —</option>
+              {{range $.ProfileOptions}}<option value="{{.ID}}"{{if eq .ID $row.DefaultProfileID}} selected{{end}}>{{.Name}}</option>{{end}}
+            </select>
+          </label>
+          <button type="submit">Save profiles</button>
+        </form>
+        {{else if .CanSetDefault}}
+        <form method="post" action="/users/{{.ID}}/profiles" class="inline">
+          <input type="hidden" name="csrf" value="{{$.CSRF}}">
+          <select name="default_profile_id">
+            {{range .OwnedProfiles}}<option value="{{.ID}}"{{if .IsDefault}} selected{{end}}>{{.Name}}</option>{{end}}
+          </select>
+          <button type="submit">Set default</button>
+        </form>
+        {{end}}
+      </td>
       <td data-label="Devices">{{.DeviceCount}}</td>
       <td data-label="Seen at">
         {{range .SourceIPs}}<span class="tag" title="last seen {{.LastSeen.Format "2006-01-02 15:04"}}">{{.IP}}</span>{{else}}<span class="muted">—</span>{{end}}

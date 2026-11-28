@@ -36,15 +36,19 @@ func parseTime(s string) (time.Time, error) {
 // ---------- Profiles ----------
 
 type Profile struct {
-	ID                   int64     `json:"id"`
-	Name                 string    `json:"name"`
-	TechnitiumGroup      string    `json:"technitium_group"`
-	Description          string    `json:"description"`
-	IsUnrestricted       bool      `json:"is_unrestricted"`
-	CustomBlockedDomains []string  `json:"custom_blocked_domains"`
-	CustomAllowedDomains []string  `json:"custom_allowed_domains"`
-	CreatedAt            time.Time `json:"created_at"`
-	UpdatedAt            time.Time `json:"updated_at"`
+	ID                   int64    `json:"id"`
+	Name                 string   `json:"name"`
+	TechnitiumGroup      string   `json:"technitium_group"`
+	Description          string   `json:"description"`
+	IsUnrestricted       bool     `json:"is_unrestricted"`
+	CustomBlockedDomains []string `json:"custom_blocked_domains"`
+	CustomAllowedDomains []string `json:"custom_allowed_domains"`
+	// Owners are the usernames this profile belongs to (see profile_owners); a
+	// profile has at least one owner in normal use, and its owners are the people
+	// allowed to edit it in the web UI. Populated by GetProfile/ListProfiles.
+	Owners    []string  `json:"owners,omitempty"`
+	CreatedAt time.Time `json:"created_at"`
+	UpdatedAt time.Time `json:"updated_at"`
 }
 
 func scanProfile(row interface {
@@ -110,7 +114,15 @@ func (s *Store) GetProfile(id int64) (*Profile, error) {
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}
-	return p, err
+	if err != nil {
+		return nil, err
+	}
+	owners, err := s.ProfileOwners(id)
+	if err != nil {
+		return nil, err
+	}
+	p.Owners = owners
+	return p, nil
 }
 
 func (s *Store) ListProfiles() ([]Profile, error) {
@@ -128,7 +140,18 @@ func (s *Store) ListProfiles() ([]Profile, error) {
 		}
 		out = append(out, *p)
 	}
-	return out, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	// One query for every profile's owners rather than one per row.
+	owners, err := s.ownersByProfile()
+	if err != nil {
+		return nil, err
+	}
+	for i := range out {
+		out[i].Owners = owners[out[i].ID]
+	}
+	return out, nil
 }
 
 func (s *Store) UpdateProfile(p *Profile) error {
@@ -176,9 +199,15 @@ func scanDevice(row interface {
 	Scan(dest ...any) error
 }) (*Device, error) {
 	var d Device
+	var profileID sql.NullInt64
 	var createdAt, updatedAt string
-	if err := row.Scan(&d.ID, &d.Name, &d.IP, &d.MAC, &d.ProfileID, &d.Owner, &createdAt, &updatedAt); err != nil {
+	if err := row.Scan(&d.ID, &d.Name, &d.IP, &d.MAC, &profileID, &d.Owner, &createdAt, &updatedAt); err != nil {
 		return nil, err
+	}
+	// A device may have no profile of its own (it then follows its owner's default,
+	// then the service default); 0 is the house convention for "none".
+	if profileID.Valid {
+		d.ProfileID = profileID.Int64
 	}
 	var err error
 	if d.CreatedAt, err = parseTime(createdAt); err != nil {
@@ -194,7 +223,7 @@ func (s *Store) CreateDevice(d *Device) error {
 	now := formatTime(time.Now())
 	res, err := s.db.Exec(
 		`INSERT INTO devices (name, ip, mac, profile_id, owner, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)`,
-		d.Name, d.IP, d.MAC, d.ProfileID, d.Owner, now, now,
+		d.Name, d.IP, d.MAC, nullID(d.ProfileID), d.Owner, now, now,
 	)
 	if err != nil {
 		return err
@@ -249,7 +278,7 @@ func (s *Store) UpdateDevice(d *Device) error {
 	now := formatTime(time.Now())
 	_, err := s.db.Exec(
 		`UPDATE devices SET name = ?, ip = ?, mac = ?, profile_id = ?, owner = ?, updated_at = ? WHERE id = ?`,
-		d.Name, d.IP, d.MAC, d.ProfileID, d.Owner, now, d.ID,
+		d.Name, d.IP, d.MAC, nullID(d.ProfileID), d.Owner, now, d.ID,
 	)
 	if err == nil {
 		d.UpdatedAt, _ = parseTime(now)
@@ -257,8 +286,10 @@ func (s *Store) UpdateDevice(d *Device) error {
 	return err
 }
 
+// SetDeviceProfile points a device at a profile, or at none when profileID is 0
+// (the device then follows its owner's default profile, then the service default).
 func (s *Store) SetDeviceProfile(id int64, profileID int64) error {
-	_, err := s.db.Exec(`UPDATE devices SET profile_id = ?, updated_at = ? WHERE id = ?`, profileID, formatTime(time.Now()), id)
+	_, err := s.db.Exec(`UPDATE devices SET profile_id = ?, updated_at = ? WHERE id = ?`, nullID(profileID), formatTime(time.Now()), id)
 	return err
 }
 

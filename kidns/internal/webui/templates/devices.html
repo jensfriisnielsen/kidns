@@ -30,8 +30,8 @@
               <input type="hidden" name="ip" value="{{.IP}}">
               <label>Name<input name="name" placeholder="e.g. Lea's iPad" required></label>
               <label>Profile
-                <select name="profile_id" required>
-                  <option value="">choose…</option>
+                <select name="profile_id">
+                  <option value="">— none —</option>
                   {{range $.ProfileOptions}}<option value="{{.ID}}">{{.Name}}</option>{{end}}
                 </select>
               </label>
@@ -65,9 +65,9 @@
     <label>MAC <span class="muted">(optional)</span>
       <input name="mac" value="{{.AddMAC}}" placeholder="aa:bb:cc:dd:ee:ff">
     </label>
-    <label>Profile
-      <select name="profile_id" required>
-        <option value="">choose…</option>
+    <label>Profile <span class="muted">(optional - falls back to the owner's default)</span>
+      <select name="profile_id">
+        <option value="">— none —</option>
         {{range .ProfileOptions}}<option value="{{.ID}}"{{if eq .ID $.AddProfileID}} selected{{end}}>{{.Name}}</option>{{end}}
       </select>
     </label>
@@ -89,15 +89,16 @@
       <td data-label="IP">{{.IP}}</td>
       <td data-label="MAC">{{if .MAC}}{{.MAC}}{{else}}<span class="muted">—</span>{{end}}</td>
       <td data-label="Profile">
-        {{if $.CanEdit}}
+        {{if .CanSetProfile}}
         <form method="post" action="/devices/{{.ID}}/profile" class="inline">
           <input type="hidden" name="csrf" value="{{$.CSRF}}">
           <select name="profile_id">
+            <option value=""{{if eq 0 $row.SelectedProfileID}} selected{{end}}>— none —</option>
             {{range $.ProfileOptions}}<option value="{{.ID}}"{{if eq .ID $row.SelectedProfileID}} selected{{end}}>{{.Name}}</option>{{end}}
           </select>
           <button type="submit">Save</button>
         </form>
-        {{else}}{{.Profile}}{{end}}
+        {{else}}{{if .Profile}}{{.Profile}}{{else}}<span class="muted">owner's default</span>{{end}}{{end}}
       </td>
       <td data-label="Belongs to">{{if .Owner}}{{.Owner}}{{else}}<span class="muted">—</span>{{end}}</td>
       {{if $.CanEdit}}
@@ -112,6 +113,7 @@
             <label>Belongs to<input name="owner" list="people" value="{{if eq .ID $.EditID}}{{$.EditOwner}}{{else}}{{.Owner}}{{end}}"></label>
             <label>Profile
               <select name="profile_id">
+                <option value=""{{if eq 0 $row.SelectedProfileID}} selected{{end}}>— none —</option>
                 {{range $.ProfileOptions}}<option value="{{.ID}}"{{if eq .ID $row.SelectedProfileID}} selected{{end}}>{{.Name}}</option>{{end}}
               </select>
             </label>

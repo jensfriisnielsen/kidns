@@ -37,11 +37,11 @@ See "First things to do on a real machine" below for what's left.
     access. Pages: overview (kill switch + per-profile state), profiles, schedules,
     devices, people and activity; sign-in reuses the shared password (or SSO) and the
     same session cookie as the API. **Everything is editable through the UI** - profiles
-    (create/edit/delete, blocklists/allowlists, custom domains, weekly schedule with
-    overnight windows), devices (add, rename, change profile, set owner, delete), roles,
-    the kill switch and per-profile pauses - blocked to administrators, with a
-    per-session CSRF token and an immediate push to Technitium. The REST API remains
-    complete for everything.
+    (create, clone, edit and delete, blocklists/allowlists, custom domains, weekly schedule
+    with overnight windows), devices (add, rename, change profile, set owner, delete),
+    roles, the kill switch and per-profile pauses - with a per-session CSRF token and an
+    immediate push to Technitium. Editing a profile needs to be one of its owners (admins
+    can edit anything); the REST API remains complete for everything.
 
 Policy is **DNS-only, best-effort** by design (no firewall-level anti-circumvention) and
 the OpenWrt router's DHCP configuration is **never touched automatically** - you manage
@@ -70,6 +70,7 @@ allowlists:
 profiles:
   - name: kids
     technitium_group: kids
+    owners: [lea, sam]            # who this profile belongs to (they may edit it)
     blocklists: [ads, social]
     allowlists: [school]
     custom_allowed: [minecraft.net]
@@ -79,12 +80,19 @@ profiles:
       # a window may also wrap past midnight: "21:00-06:00" covers the evening and
       # the next morning
 devices:
-  - { name: "Lea iPad", mac: "aa:bb:cc:dd:ee:ff", ip: "[IP_ADDRESS]", profile: kids }
-users: []                         # people, their roles and their default profile
+  - { name: "Lea iPad", mac: "aa:bb:cc:dd:ee:ff", ip: "[IP_ADDRESS]", profile: kids, owner: lea }
+  - { name: "Spare tablet", ip: "[IP_ADDRESS]" }   # no profile: follows its owner's default
+users:
+  - { username: lea, role: user, default_profile: kids }  # must be one of her profiles
+  - { username: parent, role: admin }
 ```
 
 A list definition is either a single URL or a list; entries may each be an upstream list
 URL or a literal domain. Allowlists take precedence over blocklists.
+
+**Ownership** is expressed in exactly one place: a profile lists its `owners`, and a
+person carries only their `default_profile` (which must be one of the profiles they own).
+That default is what a device starts on when the person signs in from it.
 
 ### CLI
 
@@ -130,6 +138,10 @@ The service knows *people*, not just devices.
   # backend defaults - the `kidns passwd` CLI only sets what you pass explicitly.
   defaultRole    = "user";   # "admin" or "user"
   defaultProfile = "kids";   # exact profile name; "" = none
+
+  # Reverse proxies whose X-Forwarded-For may be believed, so sign-ins are
+  # attributed to the real client rather than to the proxy. Empty = trust nobody.
+  trustedProxies = [ "10.88.0.0/16" ];
   ```
   Running the binary directly, the OIDC knobs are the env vars `GLUE_OIDC_ISSUER`,
   `GLUE_OIDC_CLIENT_ID`, `GLUE_OIDC_REDIRECT_URL`, `GLUE_OIDC_ADMIN_GROUP`, plus the
@@ -144,10 +156,31 @@ The service knows *people*, not just devices.
 - **Roles**: `admin` or `user`; the shared household password is a **break-glass admin**,
   so an IdP outage cannot lock you out of your own DNS. Admins can set anyone's role from
   the People page (`/users`); new people start at `defaultRole` (default `user`).
-- **Source-IP tracking**: signing in records the address you came from (loopback/RFC1918/
-  link-local/ULA/CGNAT only - a phone on mobile data is ignored) and, if no device already
-  owns that address, **adopts it** as your device pointed at your profile. A manual
-  assignment always wins.
+- **Profiles have owners.** A profile belongs to one or more people, and its owners may
+  edit it (change its lists, schedule, pause it) whether or not they are admins. Anyone
+  signed in may **create** a profile - they own it - and **clone** any profile in the
+  system, which gives them a private copy (a new Technitium group, so the two never
+  interfere). Assigning ownership and everything household-wide (the kill switch, roles,
+  adding/deleting devices) stays admin-only.
+- **Devices are assigned to people automatically.** Signing in records the address you
+  came from (loopback/RFC1918/link-local/ULA/CGNAT only - a phone on mobile data is
+  ignored) and binds it to you:
+
+  - an address with no device becomes one, named after the address itself, owned by you
+    and pointed at your default profile;
+  - an address that already has a device **claims** it for you - unless it belongs to
+    somebody else, which a login never overrides;
+  - a device with no profile follows its owner's default profile, then the service-wide
+    `defaultProfile`, and is unfiltered (unmapped in Technitium) if neither exists.
+
+  A device's own owner may point it at a profile; everything else about a device stays
+  admin-only. The name can be changed from the Devices page afterwards.
+
+  **Behind a reverse proxy** the connection arrives from the proxy, so set
+  `services.kidns-glue.trustedProxies` (env `GLUE_TRUSTED_PROXIES`, comma-separated CIDRs)
+  to the proxy's network - otherwise every sign-in appears to come from the proxy itself.
+  The `X-Forwarded-For` header is only believed from a peer inside those ranges, so the
+  port stays safe to expose over the tailnet.
 
 ## Repo layout
 

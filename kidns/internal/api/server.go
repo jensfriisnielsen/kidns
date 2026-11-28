@@ -108,6 +108,7 @@ func (s *Server) routes() {
 		OIDC:           s.idp,
 		DefaultRole:    s.cfg.DefaultRole,
 		DefaultProfile: s.cfg.DefaultProfile,
+		TrustedProxies: s.cfg.TrustedProxies,
 	}); err != nil {
 		log.Printf("api: web UI disabled: %v", err)
 	} else {

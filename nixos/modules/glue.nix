@@ -134,9 +134,27 @@ in
       default = "";
       description = ''
         Profile the SERVICE gives a NEW user it provisions (a person's first OIDC
-        login). Empty (the default) means no profile. Matched by EXACT profile
-        name; if no such profile exists the user is provisioned with no profile
-        and the service logs a warning. The `kidns passwd` CLI does NOT use this.
+        login), and the fallback for a device that has no profile of its own.
+        Empty (the default) means no profile. Matched by EXACT profile name; if no
+        such profile exists the user is provisioned with no profile and the
+        service logs a warning. The `kidns passwd` CLI does NOT use this.
+      '';
+    };
+
+    trustedProxies = mkOption {
+      type = types.listOf types.str;
+      default = [ ];
+      example = [ "10.89.0.0/24" ];
+      description = ''
+        Reverse proxies whose `X-Forwarded-For` may be believed, as CIDRs (or bare
+        addresses). The web UI uses this to learn the REAL client address: behind a
+        proxy the connection comes from the proxy, and without this every sign-in
+        looks like it came from the proxy - which is what made login-time device
+        assignment attribute the wrong address. Empty (the default) means believe
+        nobody, which is correct when clients reach the service directly.
+
+        The header is only trusted from a peer inside one of these ranges, so the
+        port stays safe to expose over the tailnet.
       '';
     };
 
@@ -270,6 +288,7 @@ in
         GLUE_DEFAULT_ROLE = cfg.defaultRole;
       } // cfg.extraEnvironment
         // optionalAttrs (effectiveDefaultProfile != "") { GLUE_DEFAULT_PROFILE = effectiveDefaultProfile; }
+        // optionalAttrs (cfg.trustedProxies != []) { GLUE_TRUSTED_PROXIES = concatStringsSep "," cfg.trustedProxies; }
         // optionalAttrs cfg.gitState.enable {
           GLUE_GIT_STATE_DIR = cfg.gitState.directory;
           GLUE_GIT_STATE_FILE = cfg.gitState.file;

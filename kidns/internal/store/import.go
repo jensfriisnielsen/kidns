@@ -10,6 +10,7 @@ import (
 // ImportProfile is a profile plus its resolved list assignments and schedule, as
 // produced from the git-synced state document. Lists are referenced by their
 // catalog KEY (the document's map key), resolved to ids during ReplaceAll.
+// Owners are usernames (the document references users by name).
 type ImportProfile struct {
 	Name            string
 	TechnitiumGroup string
@@ -20,10 +21,12 @@ type ImportProfile struct {
 	BlocklistKeys   []string
 	AllowlistKeys   []string
 	Schedules       []ScheduleWindow
+	Owners          []string
 }
 
 // ImportDevice is a device whose profile is referenced by NAME (the document's
-// key); ReplaceAll resolves it to the profile id.
+// key); ReplaceAll resolves it to the profile id. An empty ProfileName means the
+// device has no profile of its own.
 type ImportDevice struct {
 	Name        string
 	IP          string
@@ -35,11 +38,12 @@ type ImportDevice struct {
 
 // ImportUser is a user from the state document. PasswordHash/OIDCSubject are
 // internal and never come from the document (they are preserved separately, if
-// at all, by the caller).
+// at all, by the caller). DefaultProfile names the profile the person has marked
+// as their default, which must be one they own.
 type ImportUser struct {
-	Username    string
-	Role        string
-	ProfileName string
+	Username       string
+	Role           string
+	DefaultProfile string
 }
 
 // ImportData is a complete, self-contained snapshot used to rebuild the policy
@@ -54,10 +58,9 @@ type ImportData struct {
 }
 
 // ReplaceAll atomically swaps the entire policy state (lists, profiles,
-// schedules, devices, kill switch) for the supplied snapshot, in a single
-// transaction. Overrides are transient runtime state and are dropped (their rows
-// cascade away with the profiles). Devices kept their MAC/ip; users are not yet
-// persisted (see the state package's schema notes).
+// schedules, people and their profile ownership, devices, kill switch) for the
+// supplied snapshot, in a single transaction. Overrides are transient runtime
+// state and are dropped (their rows cascade away with the profiles).
 func (s *Store) ReplaceAll(d ImportData) error {
 	tx, err := s.db.Begin()
 	if err != nil {
@@ -72,6 +75,7 @@ func (s *Store) ReplaceAll(d ImportData) error {
 		`DELETE FROM profile_blocklists`,
 		`DELETE FROM profile_allowlists`,
 		`DELETE FROM user_source_ips`,
+		`DELETE FROM profile_owners`,
 		`DELETE FROM users`,
 		`DELETE FROM devices`,
 		`DELETE FROM blocklist_catalog`,
@@ -179,31 +183,82 @@ func (s *Store) ReplaceAll(d ImportData) error {
 		}
 	}
 
+	role := func(r string) string {
+		if r == "" {
+			return RoleUser
+		}
+		return r
+	}
+
+	userID := make(map[string]int64, len(d.Users))
 	for _, u := range d.Users {
-		var pid any
-		if u.ProfileName != "" {
-			id, ok := profileID[u.ProfileName]
-			if !ok {
-				return fmt.Errorf("user %q references unknown profile %q", u.Username, u.ProfileName)
-			}
-			pid = id
-		}
-		role := u.Role
-		if role == "" {
-			role = RoleUser
-		}
-		if _, err := tx.Exec(
-			`INSERT INTO users (username, role, profile_id, created_at, updated_at) VALUES (?, ?, ?, ?, ?)`,
-			u.Username, role, pid, now, now,
-		); err != nil {
+		res, err := tx.Exec(
+			`INSERT INTO users (username, role, created_at, updated_at) VALUES (?, ?, ?, ?)`,
+			u.Username, role(u.Role), now, now,
+		)
+		if err != nil {
 			return fmt.Errorf("inserting user %q: %w", u.Username, err)
 		}
+		id, err := res.LastInsertId()
+		if err != nil {
+			return err
+		}
+		userID[u.Username] = id
+	}
+
+	// Ownership: a profile's owners are on the profile, a person's default is on
+	// the user. Everyone who owns anything ends up with exactly one default.
+	for _, p := range d.Profiles {
+		pid := profileID[p.Name]
+		for _, owner := range p.Owners {
+			uid, ok := userID[owner]
+			if !ok {
+				return fmt.Errorf("profile %q is owned by unknown user %q", p.Name, owner)
+			}
+			if _, err := tx.Exec(
+				`INSERT OR IGNORE INTO profile_owners (profile_id, user_id, is_default) VALUES (?, ?, 0)`,
+				pid, uid,
+			); err != nil {
+				return err
+			}
+		}
+	}
+	for _, u := range d.Users {
+		uid := userID[u.Username]
+		if u.DefaultProfile == "" {
+			continue
+		}
+		pid, ok := profileID[u.DefaultProfile]
+		if !ok {
+			return fmt.Errorf("user %q defaults to unknown profile %q", u.Username, u.DefaultProfile)
+		}
+		if _, err := tx.Exec(`UPDATE profile_owners SET is_default = 0 WHERE user_id = ?`, uid); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(
+			`INSERT INTO profile_owners (profile_id, user_id, is_default) VALUES (?, ?, 1)
+			 ON CONFLICT(profile_id, user_id) DO UPDATE SET is_default = 1`,
+			pid, uid,
+		); err != nil {
+			return err
+		}
+	}
+	if _, err := tx.Exec(
+		`UPDATE profile_owners SET is_default = 1
+		 WHERE user_id IN (SELECT user_id FROM profile_owners GROUP BY user_id HAVING SUM(is_default) = 0)
+		   AND profile_id = (SELECT MIN(profile_id) FROM profile_owners po WHERE po.user_id = profile_owners.user_id)
+	`); err != nil {
+		return err
 	}
 
 	for _, dv := range d.Devices {
-		pid, ok := profileID[dv.ProfileName]
-		if !ok {
-			return fmt.Errorf("device %q references unknown profile %q", dv.Name, dv.ProfileName)
+		var pid any
+		if dv.ProfileName != "" {
+			id, ok := profileID[dv.ProfileName]
+			if !ok {
+				return fmt.Errorf("device %q references unknown profile %q", dv.Name, dv.ProfileName)
+			}
+			pid = id
 		}
 		if _, err := tx.Exec(
 			`INSERT INTO devices (name, ip, mac, profile_id, owner, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)`,

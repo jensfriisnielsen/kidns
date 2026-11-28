@@ -32,8 +32,65 @@ its next `system.autoUpgrade` run (hourly).
 
 **Sitting locally, unpushed** (the clone cannot fetch, so "origin" here is the last
 fetched ref): `cab5848` (this plan's refresh) and `9b0e578` (the mobile polish) on
-`master`, plus `cc40031` (device discovery) on `feat/device-discovery`. jaoa pushes and
-merges; nothing below is live until then.
+`master`, plus `cc40031` (device discovery) on `feat/device-discovery`, and the whole
+**device-assignment / profile-ownership** slice on `feat/profile-owners` (see below).
+jaoa pushes and merges; nothing below is live until then.
+
+### Device assignment + profile ownership (`feat/profile-owners`, unpushed)
+
+The point of this slice: **a device is assigned to its person automatically at sign-in,
+and profiles belong to people rather than to administrators.** It exists because the
+already-merged "adopt on login" path never actually fired in production, for three
+separate reasons - all three are now fixed, and the model was reshaped while doing it.
+
+1. **The recorded address was the proxy's.** `clientIP` read only `r.RemoteAddr`, and
+   `kidns.jaoa.dk` is served by Traefik (a podman container) proxying to the host, so
+   every sign-in looked like it came from the proxy. Proven on the live store: the only
+   SSO user had exactly one source address, Traefik's. Fix: `services.kidns-glue.trustedProxies`
+   (env `GLUE_TRUSTED_PROXIES`) - when the peer is inside one of those CIDRs the address
+   comes from `X-Forwarded-For`, right-most hop first. Never believed from an untrusted
+   peer, because the port is reachable directly over the tailnet.
+2. **A missing profile blocked adoption.** `adoptDevice` returned early when the person
+   had no profile (`devices.profile_id` was NOT NULL). Migration 0004 makes it nullable,
+   so a device can have no profile of its own.
+3. **An existing device was never claimed.** Now an address that already has an unowned
+   device is claimed by the person signing in from it; a device owned by someone else is
+   left alone.
+
+The model, as agreed with jaoa:
+
+- A profile has **owners** (one or more people) via `profile_owners(profile_id, user_id,
+  is_default)`. A profile's owners may **edit** it (lists, schedule, pause) - no admin
+  needed. **Anyone signed in may create** a profile (they own it) and **clone any**
+  profile (the clone is theirs, with its own Technitium group). Granting ownership and
+  everything household-wide stays admin-only.
+- A person may own several profiles and has exactly **one default** among them - the
+  profile a newly adopted device starts on. A profile-less device follows its owner's
+  default, then the service `defaultProfile`, then nothing (unmapped/unfiltered).
+- A device has exactly one profile; its own **owner** may pick it. Device add/rename/
+  IP/MAC/delete stay admin-only.
+- An adopted device is named **after its address** - the key everything is matched on -
+  and can be renamed from the Devices page.
+- The state document expresses ownership in ONE place: `profiles[].owners`, with
+  `users[].default_profile` (must be one they own). `devices[].profile` is optional.
+  Version stays 1 (dev; no back-compat needed).
+- `clientIP`'s precedence, the ownership gates and the fallback chain are all covered by
+  tests: `internal/webui/webui_ownership_test.go` (adoption, claiming, proxy trust,
+  clone, ownership grants, defaults, device-profile-by-owner) plus the updated gates in
+  `webui_test.go` and the document round trip in `internal/state/state_test.go`.
+
+Verified: `go build ./... && go vet ./... && go test ./...` green in the devshell;
+`nix build .#kidns` builds; the module evaluates inert (no `GLUE_TRUSTED_PROXIES`) and
+sets it when configured.
+
+**Still needed on mon (a separate fork+PR):** set `services.kidns-glue.trustedProxies` to
+the podman bridge subnet Traefik sits on, and make sure the `users` profile that
+`defaultProfile` names actually EXISTS and is owned (it does not today - the live store
+has only a `test` profile, so the current SSO user was provisioned with no profile).
+Migration 0004 rebuilds `users` and turns each user's old single `profile_id` into an
+owned default profile; it drops the runtime-only `user_source_ips` rows (they cascade
+from the rebuilt table and are re-recorded at the next sign-in).
+
 
 ### SSO is now live in production
 
@@ -85,6 +142,12 @@ cd ~/git/kidns/kidns && go build ./... && go vet ./... && go test -count=1 ./...
 #    unpushed master commits (cab5848, 9b0e578), so push master first or merge the branch
 #    as a whole. After the merge, mon's next hourly autoUpgrade brings the new binary; no
 #    host-side change is needed for a code-only bump.
+
+# 4. jaoa: push and merge feat/profile-owners (device assignment + profile ownership,
+#    incl. migration 0004 and the trustedProxies option). THEN the mon fork+PR that sets
+#    `services.kidns-glue.trustedProxies` to the podman bridge subnet - the option only
+#    exists once mon's kidns input is bumped past that merge. Without it every sign-in is
+#    still attributed to Traefik and no device is assigned to anyone.
 ```
 
 ## Phase 3b — finish SSO on mon

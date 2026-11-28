@@ -209,17 +209,21 @@ func TestOvernightWindowRoundTrips(t *testing.T) {
 	}
 }
 
+// TestUsersAndOwnersRoundTrip covers the ownership model in the document: a
+// profile lists its OWNERS, a person carries their DEFAULT profile, and a device
+// may have no profile of its own.
 func TestUsersAndOwnersRoundTrip(t *testing.T) {
 	st := openStore(t)
 	doc, err := state.Parse([]byte(`version: 1
 settings: {kill_switch: {active: false}}
 blocklists: {ads: https://example.test/hosts}
 profiles:
-  - {name: kids, technitium_group: kids, blocklists: [ads]}
+  - {name: kids, technitium_group: kids, blocklists: [ads], owners: [lea, parent]}
 devices:
   - {name: Lea iPad, ip: "[IP_ADDRESS]", profile: kids, owner: lea}
+  - {name: Spare tablet, owner: lea}
 users:
-  - {username: lea, role: user, profile: kids}
+  - {username: lea, role: user, default_profile: kids}
   - {username: parent, role: admin}
 `))
 	if err != nil {
@@ -227,6 +231,41 @@ users:
 	}
 	if err := state.Apply(st, doc); err != nil {
 		t.Fatalf("apply: %v", err)
+	}
+
+	// The relations survived into the store.
+	profiles, err := st.ListProfiles()
+	if err != nil {
+		t.Fatalf("list profiles: %v", err)
+	}
+	if len(profiles) != 1 || len(profiles[0].Owners) != 2 {
+		t.Fatalf("profile owners = %+v, want lea and parent", profiles)
+	}
+	users, err := st.ListUsers()
+	if err != nil {
+		t.Fatalf("list users: %v", err)
+	}
+	var lea *store.User
+	for i := range users {
+		if users[i].Username == "lea" {
+			lea = &users[i]
+		}
+	}
+	if lea == nil || lea.ProfileID == nil || *lea.ProfileID != profiles[0].ID {
+		t.Fatalf("lea's default profile did not round trip: %+v", lea)
+	}
+	if devices, err := st.ListDevices(); err != nil || len(devices) != 2 {
+		t.Fatalf("devices = %v (%v), want 2", devices, err)
+	} else {
+		var withoutProfile int
+		for _, d := range devices {
+			if d.ProfileID == 0 {
+				withoutProfile++
+			}
+		}
+		if withoutProfile != 1 {
+			t.Fatalf("expected exactly one profile-less device, got %d", withoutProfile)
+		}
 	}
 
 	snap, err := state.Snapshot(st)
@@ -237,10 +276,13 @@ users:
 	if err != nil {
 		t.Fatalf("render: %v", err)
 	}
-	for _, want := range []string{"username: lea", "username: parent", "role: admin", "owner: lea"} {
+	for _, want := range []string{"username: lea", "username: parent", "role: admin", "owner: lea", "owners:", "default_profile: kids"} {
 		if !strings.Contains(string(out), want) {
 			t.Fatalf("rendered document missing %q:\n%s", want, out)
 		}
+	}
+	if strings.Contains(string(out), "profile: \"\"") {
+		t.Fatalf("a profile-less device should render no profile key:\n%s", out)
 	}
 
 	// The rendered document round-trips to the same state.
@@ -274,6 +316,43 @@ users:
   - {username: lea, role: user}
 `)); err == nil {
 		t.Fatalf("a device owned by an unknown user should not validate")
+	}
+
+	// A profile owned by someone who does not exist is rejected.
+	if _, err := state.Parse([]byte(`version: 1
+settings: {kill_switch: {active: false}}
+profiles:
+  - {name: kids, technitium_group: kids, owners: [ghost]}
+devices: []
+users:
+  - {username: lea, role: user}
+`)); err == nil {
+		t.Fatalf("a profile owned by an unknown user should not validate")
+	}
+
+	// A default profile the person does not own is rejected.
+	if _, err := state.Parse([]byte(`version: 1
+settings: {kill_switch: {active: false}}
+profiles:
+  - {name: kids, technitium_group: kids, owners: [lea]}
+devices: []
+users:
+  - {username: lea, role: user, default_profile: adults}
+`)); err == nil {
+		t.Fatalf("a default profile that is not owned (or does not exist) should not validate")
+	}
+
+	// A profile-less device is fine.
+	if _, err := state.Parse([]byte(`version: 1
+settings: {kill_switch: {active: false}}
+profiles:
+  - {name: kids, technitium_group: kids, owners: [lea]}
+devices:
+  - {name: Spare, ip: "[IP_ADDRESS]", owner: lea}
+users:
+  - {username: lea, role: user, default_profile: kids}
+`)); err != nil {
+		t.Fatalf("a device with no profile of its own should validate: %v", err)
 	}
 }
 

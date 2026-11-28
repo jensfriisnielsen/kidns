@@ -53,6 +53,10 @@ type Options struct {
 	OIDC           *oidc.Provider // nil = single-sign-on disabled
 	DefaultRole    string         // role for a new user when nothing else sets one ("" = user)
 	DefaultProfile string         // profile for a new user (empty = none)
+	// TrustedProxies lists the CIDRs (or bare addresses) of reverse proxies whose
+	// X-Forwarded-For may be believed. Empty means "believe nobody", which is right
+	// when clients reach the service directly.
+	TrustedProxies []string
 }
 
 // UI serves the HTML front end.
@@ -67,6 +71,9 @@ type UI struct {
 	defaultRole    string
 	defaultProfile string
 
+	// trustedProxies are the parsed TrustedProxies CIDRs; see clientIP.
+	trustedProxies []*net.IPNet
+
 	pages  map[string]*template.Template
 	static http.Handler
 	mux    *http.ServeMux
@@ -79,6 +86,15 @@ var templateFuncs = template.FuncMap{
 	"has": func(ids []int64, id int64) bool {
 		for _, x := range ids {
 			if x == id {
+				return true
+			}
+		}
+		return false
+	},
+	// hasName is the same check for a list of usernames (the profile owners).
+	"hasName": func(names []string, name string) bool {
+		for _, n := range names {
+			if n == name {
 				return true
 			}
 		}
@@ -133,6 +149,10 @@ func New(opt Options) (*UI, error) {
 	if err != nil {
 		return nil, err
 	}
+	trusted, err := parseProxies(opt.TrustedProxies)
+	if err != nil {
+		return nil, err
+	}
 	u := &UI{
 		st:             opt.Store,
 		tc:             opt.Technitium,
@@ -142,11 +162,39 @@ func New(opt Options) (*UI, error) {
 		oidc:           opt.OIDC,
 		defaultRole:    opt.DefaultRole,
 		defaultProfile: opt.DefaultProfile,
+		trustedProxies: trusted,
 		pages:          pages,
 		static:         http.FileServer(http.FS(assets)),
 	}
 	u.routes()
 	return u, nil
+}
+
+// parseProxies turns the configured trusted-proxy entries (CIDRs, or bare
+// addresses which are read as a single host) into networks. A bad entry is a
+// startup error rather than a silent "trust everything".
+func parseProxies(entries []string) ([]*net.IPNet, error) {
+	var out []*net.IPNet
+	for _, e := range entries {
+		e = strings.TrimSpace(e)
+		if e == "" {
+			continue
+		}
+		if _, n, err := net.ParseCIDR(e); err == nil {
+			out = append(out, n)
+			continue
+		}
+		ip := net.ParseIP(e)
+		if ip == nil {
+			return nil, fmt.Errorf("trusted proxy %q is neither an address nor a CIDR", e)
+		}
+		bits := 32
+		if ip.To4() == nil {
+			bits = 128
+		}
+		out = append(out, &net.IPNet{IP: ip, Mask: net.CIDRMask(bits, bits)})
+	}
+	return out, nil
 }
 
 func (u *UI) ServeHTTP(w http.ResponseWriter, r *http.Request) { u.mux.ServeHTTP(w, r) }
@@ -161,22 +209,31 @@ func (u *UI) routes() {
 	mux.Handle("GET /assets/", http.StripPrefix("/assets/", u.static))
 	mux.Handle("GET /{$}", u.requireAuth(u.dashboard))
 	mux.Handle("GET /profiles", u.requireAuth(u.profilesPage))
-	mux.Handle("POST /profiles", u.requireAdmin(u.requireCSRF(u.profileCreate)))
-	mux.Handle("POST /profiles/{id}", u.requireAdmin(u.requireCSRF(u.profileUpdate)))
-	mux.Handle("POST /profiles/{id}/delete", u.requireAdmin(u.requireCSRF(u.profileDelete)))
+	// Creating and cloning profiles is open to any signed-in person - the creator
+	// owns what they make, which is how someone builds their own set. Changing an
+	// existing profile is for its owners or an administrator; granting ownership
+	// stays an administrator's decision.
+	mux.Handle("POST /profiles", u.requireAuth(u.requireCSRF(u.profileCreate)))
+	mux.Handle("POST /profiles/{id}", u.requireAuth(u.requireCSRF(u.requireProfileOwner(u.profileUpdate))))
+	mux.Handle("POST /profiles/{id}/clone", u.requireAuth(u.requireCSRF(u.profileClone)))
+	mux.Handle("POST /profiles/{id}/owners", u.requireAdmin(u.requireCSRF(u.profileOwners)))
+	mux.Handle("POST /profiles/{id}/delete", u.requireAuth(u.requireCSRF(u.requireProfileOwner(u.profileDelete))))
 	mux.Handle("GET /profiles/{id}/schedule", u.requireAuth(u.schedulePage))
-	mux.Handle("POST /profiles/{id}/schedule", u.requireAdmin(u.requireCSRF(u.profileScheduleSave)))
-	mux.Handle("POST /profiles/{id}/pause", u.requireAdmin(u.requireCSRF(u.profilePause)))
-	mux.Handle("POST /profiles/{id}/resume", u.requireAdmin(u.requireCSRF(u.profileResume)))
+	mux.Handle("POST /profiles/{id}/schedule", u.requireAuth(u.requireCSRF(u.requireProfileOwner(u.profileScheduleSave))))
+	mux.Handle("POST /profiles/{id}/pause", u.requireAuth(u.requireCSRF(u.requireProfileOwner(u.profilePause))))
+	mux.Handle("POST /profiles/{id}/resume", u.requireAuth(u.requireCSRF(u.requireProfileOwner(u.profileResume))))
 	mux.Handle("POST /killswitch", u.requireAdmin(u.requireCSRF(u.killSwitchActivate)))
 	mux.Handle("POST /killswitch/resume", u.requireAdmin(u.requireCSRF(u.killSwitchResume)))
 	mux.Handle("GET /devices", u.requireAuth(u.devicesPage))
 	mux.Handle("POST /devices", u.requireAdmin(u.requireCSRF(u.deviceCreate)))
 	mux.Handle("POST /devices/{id}", u.requireAdmin(u.requireCSRF(u.deviceUpdate)))
-	mux.Handle("POST /devices/{id}/profile", u.requireAdmin(u.requireCSRF(u.deviceProfile)))
+	// Pointing a device at a profile is the device owner's own call (or an
+	// administrator's); the rest of a device's fields stay admin-only.
+	mux.Handle("POST /devices/{id}/profile", u.requireAuth(u.requireCSRF(u.requireDeviceOwner(u.deviceProfile))))
 	mux.Handle("POST /devices/{id}/delete", u.requireAdmin(u.requireCSRF(u.deviceDelete)))
 	mux.Handle("GET /users", u.requireAuth(u.usersPage))
 	mux.Handle("POST /users/{id}/role", u.requireAdmin(u.requireCSRF(u.userRole)))
+	mux.Handle("POST /users/{id}/profiles", u.requireAuth(u.requireCSRF(u.userProfiles)))
 	mux.Handle("GET /activity", u.requireAuth(u.activityPage))
 	mux.HandleFunc("/", u.notFound)
 	u.mux = mux
@@ -248,12 +305,124 @@ func (u *UI) validCSRF(r *http.Request) bool {
 	return subtle.ConstantTimeCompare([]byte(got), []byte(sess.CSRF)) == 1
 }
 
-func clientIP(r *http.Request) net.IP {
-	host, _, err := net.SplitHostPort(r.RemoteAddr)
+// clientIP returns the address a request really came from.
+//
+// Behind a reverse proxy (mon serves this UI through Traefik, from a podman
+// container) r.RemoteAddr is the PROXY's address, so every sign-in looked like it
+// came from the proxy - which is how login-time device adoption silently
+// mis-attributed addresses. When the immediate peer is a configured trusted proxy
+// the address comes from X-Forwarded-For instead: right-most entry first, skipping
+// hops that are themselves trusted proxies. The header is never believed from an
+// untrusted peer, because the port is reachable directly over the tailnet and this
+// address decides which device a person's sign-in claims.
+func (u *UI) clientIP(r *http.Request) net.IP {
+	peer := remoteIP(r.RemoteAddr)
+	if peer == nil || !u.trustsProxy(peer) {
+		return peer
+	}
+	parts := strings.Split(strings.Join(r.Header.Values("X-Forwarded-For"), ","), ",")
+	for i := len(parts) - 1; i >= 0; i-- {
+		ip := net.ParseIP(strings.TrimSpace(parts[i]))
+		if ip == nil || u.trustsProxy(ip) {
+			continue
+		}
+		return ip
+	}
+	return peer
+}
+
+// remoteIP parses the host part of an http.Request RemoteAddr ("host:port").
+func remoteIP(remoteAddr string) net.IP {
+	host, _, err := net.SplitHostPort(remoteAddr)
 	if err != nil {
-		host = r.RemoteAddr
+		host = remoteAddr
 	}
 	return net.ParseIP(host)
+}
+
+func (u *UI) trustsProxy(ip net.IP) bool {
+	for _, n := range u.trustedProxies {
+		if n.Contains(ip) {
+			return true
+		}
+	}
+	return false
+}
+
+// mayEditProfile reports whether the signed-in person may change a profile: an
+// administrator always may, anyone else only the profiles they own.
+func (u *UI) mayEditProfile(r *http.Request, profileID int64) (bool, error) {
+	sess := sessionFrom(r)
+	if auth.IsAdmin(sess.Role) {
+		return true, nil
+	}
+	user, err := u.st.GetUserByUsername(sess.Username)
+	if errors.Is(err, store.ErrNotFound) {
+		return false, nil // a break-glass identity with no row of its own owns nothing
+	}
+	if err != nil {
+		return false, err
+	}
+	return u.st.UserOwnsProfile(profileID, user.ID)
+}
+
+// requireProfileOwner gates a profile write on the right to make it: the profile's
+// own owners, or an administrator. It needs the session, so it runs inside
+// requireAuth and alongside requireCSRF.
+func (u *UI) requireProfileOwner(next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+		if err != nil {
+			u.forbidden(w, r, "That profile could not be identified.")
+			return
+		}
+		ok, err := u.mayEditProfile(r, id)
+		if err != nil {
+			u.fail(w, r, err)
+			return
+		}
+		if !ok {
+			u.forbidden(w, r, "Only a profile's owners or an administrator can change it.")
+			return
+		}
+		next(w, r)
+	}
+}
+
+// maySetDeviceProfile reports whether the signed-in person may point a device at a
+// profile: an administrator, or the device's owner. This is the "my device, my
+// profile" path that login-time adoption builds on.
+func (u *UI) maySetDeviceProfile(r *http.Request, dev *store.Device) bool {
+	sess := sessionFrom(r)
+	if auth.IsAdmin(sess.Role) {
+		return true
+	}
+	return dev.Owner != "" && dev.Owner == sess.Username
+}
+
+// requireDeviceOwner gates the device-profile write on being that device's owner or
+// an administrator.
+func (u *UI) requireDeviceOwner(next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+		if err != nil {
+			u.forbidden(w, r, "That device could not be identified.")
+			return
+		}
+		dev, err := u.st.GetDevice(id)
+		if errors.Is(err, store.ErrNotFound) {
+			u.forbidden(w, r, "That device no longer exists.")
+			return
+		} else if err != nil {
+			u.fail(w, r, err)
+			return
+		}
+		if !u.maySetDeviceProfile(r, dev) {
+			u.forbidden(w, r, "Only a device's owner or an administrator can change its profile.")
+			return
+		}
+		next(w, r)
+	}
 }
 
 // identity is who a rendered page belongs to.
@@ -497,9 +666,10 @@ func randomState() (string, error) {
 // recordLogin remembers where a user signed in from, and adopts that address as
 // their device if nothing owns it yet - the "auto-discovered on login" path.
 // Only addresses on our own networks are considered; a phone on mobile data is
-// ignored so it can never become a device's home address.
+// ignored so it can never become a device's home address. The address itself comes
+// from clientIP, which knows about the reverse proxy in front of the UI.
 func (u *UI) recordLogin(r *http.Request, username string) {
-	ip := clientIP(r)
+	ip := u.clientIP(r)
 	if ip == nil || !netx.IsLAN(ip) {
 		return
 	}
@@ -516,37 +686,88 @@ func (u *UI) recordLogin(r *http.Request, username string) {
 	u.adoptDevice(r.Context(), ipStr, user)
 }
 
-// adoptDevice registers a device for an address nobody has claimed yet, pointing
-// the address at the user's profile in Technitium. Returns true if it acted.
-func (u *UI) adoptDevice(ctx context.Context, ipStr string, user *store.User) bool {
-	if _, err := u.st.GetDeviceByIP(ipStr); err == nil {
-		return false // already known; never override a manual assignment
-	} else if !errors.Is(err, store.ErrNotFound) {
-		log.Printf("webui: looking up device %s: %v", ipStr, err)
-		return false
-	}
-
-	var profile *store.Profile
-	if user.ProfileID != nil {
-		p, err := u.st.GetProfile(*user.ProfileID)
-		if err != nil {
-			log.Printf("webui: user %s has no usable profile: %v", user.Username, err)
-			return false
+// adoptDevice binds a signing-in person to the address they came from, so a
+// device ends up assigned to whoever uses it without anyone filling in a form:
+//
+//   - an address nobody has claimed becomes a new device named after the address
+//     itself, owned by the person, on their default profile;
+//   - an address that already has a device CLAIMS that device for them - but only
+//     when it has no owner, because a device deliberately assigned to someone else
+//     is never taken away by a login;
+//   - a person with no profile of their own falls back to the service default
+//     profile, and a device with no profile at all is left unmapped in Technitium
+//     (unfiltered) rather than guessed at.
+func (u *UI) adoptDevice(ctx context.Context, ipStr string, user *store.User) {
+	existing, err := u.st.GetDeviceByIP(ipStr)
+	switch {
+	case err == nil:
+		if existing.Owner == "" {
+			existing.Owner = user.Username
+			if err := u.st.UpdateDevice(existing); err != nil {
+				log.Printf("webui: claiming device %s for %s: %v", ipStr, user.Username, err)
+				return
+			}
+			log.Printf("webui: device %s (%s) now belongs to %s", existing.Name, ipStr, user.Username)
 		}
-		profile = p
-	} else {
-		return false // without a profile there is nothing to point at
+		return
+	case !errors.Is(err, store.ErrNotFound):
+		log.Printf("webui: looking up device %s: %v", ipStr, err)
+		return
 	}
 
-	dev := &store.Device{Name: user.Username + "'s device", IP: ipStr, Owner: user.Username, ProfileID: profile.ID}
+	// The device is named after its address: that is the key everything else is
+	// matched on, and it is what someone would type to find it. The name can be
+	// changed on the Devices page afterwards.
+	dev := &store.Device{Name: ipStr, IP: ipStr, Owner: user.Username}
+	profile := u.profileForUser(user)
+	if profile != nil {
+		dev.ProfileID = profile.ID
+	}
 	if err := u.st.CreateDevice(dev); err != nil {
 		log.Printf("webui: adopting device %s: %v", ipStr, err)
-		return false
+		return
+	}
+	if profile == nil {
+		log.Printf("webui: adopted device %s for %s with no profile; it is unfiltered until one is set", ipStr, user.Username)
+		return
 	}
 	if err := u.tc.SetDeviceMapping(ctx, ipStr, profile.TechnitiumGroup); err != nil {
 		log.Printf("webui: device %s saved, but mapping it in Technitium failed: %v", ipStr, err)
 	}
-	return true
+}
+
+// profileForUser resolves the profile a person's newly adopted device starts on:
+// their own default profile, then the service-wide default profile, then nothing
+// (the device stays unfiltered until someone points it at a profile).
+func (u *UI) profileForUser(user *store.User) *store.Profile {
+	if user.ProfileID != nil {
+		if p, err := u.st.GetProfile(*user.ProfileID); err == nil {
+			return p
+		} else if !errors.Is(err, store.ErrNotFound) {
+			log.Printf("webui: reading %s's default profile: %v", user.Username, err)
+		}
+	}
+	if u.defaultProfile != "" {
+		p, err := u.profileByName(u.defaultProfile)
+		if err == nil {
+			return p
+		}
+		log.Printf("webui: service default profile %q unusable: %v", u.defaultProfile, err)
+	}
+	return nil
+}
+
+// sessionUserID resolves the signed-in person to their user id, or 0 for an
+// identity with no row of its own (the break-glass admin).
+func (u *UI) sessionUserID(r *http.Request) (int64, error) {
+	user, err := u.st.GetUserByUsername(sessionFrom(r).Username)
+	if errors.Is(err, store.ErrNotFound) {
+		return 0, nil
+	}
+	if err != nil {
+		return 0, err
+	}
+	return user.ID, nil
 }
 
 // ---------- pages ----------
@@ -566,7 +787,7 @@ func (u *UI) renderDashboard(w http.ResponseWriter, r *http.Request, status int,
 		u.fail(w, r, err)
 		return
 	}
-	rows, blocking, err := u.profileRows(now)
+	rows, blocking, err := u.profileRows(r, now)
 	if err != nil {
 		u.fail(w, r, err)
 		return
@@ -605,7 +826,7 @@ func (u *UI) profilesPage(w http.ResponseWriter, r *http.Request) {
 // renders the page. Write handlers call it again (with an Error and the values the user
 // typed) to re-display the page instead of losing their input on a rejected submission.
 func (u *UI) renderProfiles(w http.ResponseWriter, r *http.Request, status int, p page) {
-	rows, _, err := u.profileRows(time.Now())
+	rows, _, err := u.profileRows(r, time.Now())
 	if err != nil {
 		u.fail(w, r, err)
 		return
@@ -658,6 +879,8 @@ func (u *UI) renderDevices(w http.ResponseWriter, r *http.Request, status int, p
 	for _, pf := range profiles {
 		names[pf.ID] = pf.Name
 	}
+	sess := sessionFrom(r)
+	admin := auth.IsAdmin(sess.Role)
 	rows := make([]deviceRow, 0, len(devices))
 	for _, d := range devices {
 		selected := d.ProfileID
@@ -673,6 +896,7 @@ func (u *UI) renderDevices(w http.ResponseWriter, r *http.Request, status int, p
 			ProfileID:         d.ProfileID,
 			SelectedProfileID: selected,
 			Owner:             d.Owner,
+			CanSetProfile:     admin || (d.Owner != "" && d.Owner == sess.Username),
 		})
 	}
 	people := make([]string, 0, len(users))
@@ -683,7 +907,7 @@ func (u *UI) renderDevices(w http.ResponseWriter, r *http.Request, status int, p
 	p.Devices = rows
 	p.ProfileOptions = profiles
 	p.People = people
-	if auth.IsAdmin(sessionFrom(r).Role) {
+	if admin {
 		p.Discovered, p.DiscoverError = u.discoveredClients(r.Context(), devices, names)
 	}
 	if p.Title == "" {
@@ -790,21 +1014,26 @@ func (u *UI) deviceCreate(w http.ResponseWriter, r *http.Request) {
 
 	echo := page{AddName: name, AddIP: ip, AddMAC: mac, AddOwner: owner, AddProfileID: profileID}
 	switch {
-	case name == "" || ip == "" || profileID == 0:
-		u.renderDevices(w, r, http.StatusBadRequest, withError(echo, "Name, IP address and profile are all required."))
+	case name == "" || ip == "":
+		u.renderDevices(w, r, http.StatusBadRequest, withError(echo, "A device needs a name and an IP address."))
 		return
 	case net.ParseIP(ip) == nil:
 		u.renderDevices(w, r, http.StatusBadRequest, withError(echo, "That is not a valid IP address."))
 		return
 	}
 
-	profile, err := u.st.GetProfile(profileID)
-	if errors.Is(err, store.ErrNotFound) {
-		u.renderDevices(w, r, http.StatusBadRequest, withError(echo, "That profile does not exist."))
-		return
-	} else if err != nil {
-		u.fail(w, r, err)
-		return
+	// A profile is optional: a device with none follows its owner's default profile.
+	group := ""
+	if profileID != 0 {
+		profile, err := u.st.GetProfile(profileID)
+		if errors.Is(err, store.ErrNotFound) {
+			u.renderDevices(w, r, http.StatusBadRequest, withError(echo, "That profile does not exist."))
+			return
+		} else if err != nil {
+			u.fail(w, r, err)
+			return
+		}
+		group = profile.TechnitiumGroup
 	}
 
 	if _, err := u.st.GetDeviceByIP(ip); err == nil {
@@ -820,7 +1049,7 @@ func (u *UI) deviceCreate(w http.ResponseWriter, r *http.Request) {
 		u.fail(w, r, err)
 		return
 	}
-	u.syncDevice(r.Context(), d.IP, profile.TechnitiumGroup)
+	u.syncDevice(r.Context(), d.IP, group)
 	http.Redirect(w, r, "/devices", http.StatusSeeOther)
 }
 
@@ -847,21 +1076,26 @@ func (u *UI) deviceUpdate(w http.ResponseWriter, r *http.Request) {
 
 	echo := page{EditID: id, EditName: name, EditIP: ip, EditMAC: mac, EditOwner: owner, EditProfileID: profileID}
 	switch {
-	case name == "" || ip == "" || profileID == 0:
-		u.renderDevices(w, r, http.StatusBadRequest, withError(echo, "Name, IP address and profile are all required."))
+	case name == "" || ip == "":
+		u.renderDevices(w, r, http.StatusBadRequest, withError(echo, "A device needs a name and an IP address."))
 		return
 	case net.ParseIP(ip) == nil:
 		u.renderDevices(w, r, http.StatusBadRequest, withError(echo, "That is not a valid IP address."))
 		return
 	}
 
-	profile, err := u.st.GetProfile(profileID)
-	if errors.Is(err, store.ErrNotFound) {
-		u.renderDevices(w, r, http.StatusBadRequest, withError(echo, "That profile does not exist."))
-		return
-	} else if err != nil {
-		u.fail(w, r, err)
-		return
+	// A profile is optional: a device with none follows its owner's default profile.
+	group := ""
+	if profileID != 0 {
+		profile, err := u.st.GetProfile(profileID)
+		if errors.Is(err, store.ErrNotFound) {
+			u.renderDevices(w, r, http.StatusBadRequest, withError(echo, "That profile does not exist."))
+			return
+		} else if err != nil {
+			u.fail(w, r, err)
+			return
+		}
+		group = profile.TechnitiumGroup
 	}
 
 	if ip != d.IP {
@@ -883,7 +1117,7 @@ func (u *UI) deviceUpdate(w http.ResponseWriter, r *http.Request) {
 	if oldIP != ip {
 		u.clearDeviceMapping(r.Context(), oldIP)
 	}
-	u.syncDevice(r.Context(), d.IP, profile.TechnitiumGroup)
+	u.syncDevice(r.Context(), d.IP, group)
 	http.Redirect(w, r, "/devices", http.StatusSeeOther)
 }
 
@@ -904,20 +1138,24 @@ func (u *UI) deviceProfile(w http.ResponseWriter, r *http.Request) {
 	}
 
 	profileID, _ := strconv.ParseInt(r.PostFormValue("profile_id"), 10, 64)
-	profile, err := u.st.GetProfile(profileID)
-	if errors.Is(err, store.ErrNotFound) {
-		u.renderDevices(w, r, http.StatusBadRequest, page{Error: "That profile does not exist."})
-		return
-	} else if err != nil {
-		u.fail(w, r, err)
-		return
+	group := ""
+	if profileID != 0 {
+		profile, err := u.st.GetProfile(profileID)
+		if errors.Is(err, store.ErrNotFound) {
+			u.renderDevices(w, r, http.StatusBadRequest, page{Error: "That profile does not exist."})
+			return
+		} else if err != nil {
+			u.fail(w, r, err)
+			return
+		}
+		group = profile.TechnitiumGroup
 	}
 
 	if err := u.st.SetDeviceProfile(id, profileID); err != nil {
 		u.fail(w, r, err)
 		return
 	}
-	u.syncDevice(r.Context(), d.IP, profile.TechnitiumGroup)
+	u.syncDevice(r.Context(), d.IP, group)
 	http.Redirect(w, r, "/devices", http.StatusSeeOther)
 }
 
@@ -945,10 +1183,14 @@ func (u *UI) deviceDelete(w http.ResponseWriter, r *http.Request) {
 }
 
 // syncDevice points a device's address at its profile's Technitium group and nudges the
-// scheduler. Both are best-effort: the store is the source of truth, and a Technitium
-// hiccup must not lose a save (the same posture as adoptDevice).
+// scheduler. An EMPTY group means the device has no profile of its own, so any existing
+// mapping is removed and the address falls back to Technitium's default. Both calls are
+// best-effort: the store is the source of truth, and a Technitium hiccup must not lose a
+// save (the same posture as adoptDevice).
 func (u *UI) syncDevice(ctx context.Context, ip, group string) {
-	if err := u.tc.SetDeviceMapping(ctx, ip, group); err != nil {
+	if group == "" {
+		u.clearDeviceMapping(ctx, ip)
+	} else if err := u.tc.SetDeviceMapping(ctx, ip, group); err != nil {
 		log.Printf("webui: device %s saved, but mapping it in Technitium failed: %v", ip, err)
 	}
 	if err := u.sched.ApplyNow(ctx); err != nil {
@@ -1102,8 +1344,176 @@ func (u *UI) profileCreate(w http.ResponseWriter, r *http.Request) {
 		u.fail(w, r, err)
 		return
 	}
+	// The person who made it owns it, which is what lets them edit it afterwards
+	// without being an administrator.
+	ownerID, err := u.sessionUserID(r)
+	if err != nil {
+		u.fail(w, r, err)
+		return
+	}
+	if ownerID != 0 {
+		if err := u.st.AddProfileOwner(p.ID, ownerID); err != nil {
+			u.fail(w, r, err)
+			return
+		}
+	}
 	u.applyNow(r.Context())
 	http.Redirect(w, r, "/profiles", http.StatusSeeOther)
+}
+
+// profileClone copies ANY profile into a new one that belongs to the person who
+// asked for it, so "start from that one and change a couple of things" needs no
+// administrator. The clone takes its own Technitium group: sharing the original's
+// would couple the two profiles' devices to one Advanced Blocking entry.
+func (u *UI) profileClone(w http.ResponseWriter, r *http.Request) {
+	srcID, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	if err != nil {
+		u.renderProfiles(w, r, http.StatusBadRequest, page{Error: "Unknown profile."})
+		return
+	}
+	src, err := u.st.GetProfile(srcID)
+	if errors.Is(err, store.ErrNotFound) {
+		u.renderProfiles(w, r, http.StatusNotFound, page{Error: "That profile no longer exists."})
+		return
+	} else if err != nil {
+		u.fail(w, r, err)
+		return
+	}
+
+	name := strings.TrimSpace(r.PostFormValue("name"))
+	if name == "" {
+		name = src.Name + " copy"
+	}
+	profiles, err := u.st.ListProfiles()
+	if err != nil {
+		u.fail(w, r, err)
+		return
+	}
+	for _, other := range profiles {
+		if strings.EqualFold(other.Name, name) {
+			u.renderProfiles(w, r, http.StatusConflict, withError(page{}, fmt.Sprintf("A profile called %q already exists.", name)))
+			return
+		}
+	}
+	group, err := u.uniqueGroup(slugify(name))
+	if err != nil {
+		u.fail(w, r, err)
+		return
+	}
+	ownerID, err := u.sessionUserID(r)
+	if err != nil {
+		u.fail(w, r, err)
+		return
+	}
+	if _, err := u.st.CloneProfile(srcID, name, group, ownerID); err != nil {
+		u.fail(w, r, err)
+		return
+	}
+	u.applyNow(r.Context())
+	http.Redirect(w, r, "/profiles", http.StatusSeeOther)
+}
+
+// profileOwners (administrator-only) sets which people a profile belongs to.
+// Ownership is what lets someone edit a profile, so handing it out stays with an
+// administrator.
+func (u *UI) profileOwners(w http.ResponseWriter, r *http.Request) {
+	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	if err != nil {
+		u.renderProfiles(w, r, http.StatusBadRequest, page{Error: "Unknown profile."})
+		return
+	}
+	if _, err := u.st.GetProfile(id); errors.Is(err, store.ErrNotFound) {
+		u.renderProfiles(w, r, http.StatusNotFound, page{Error: "That profile no longer exists."})
+		return
+	} else if err != nil {
+		u.fail(w, r, err)
+		return
+	}
+
+	users, err := u.st.ListUsers()
+	if err != nil {
+		u.fail(w, r, err)
+		return
+	}
+	byName := make(map[string]int64, len(users))
+	for _, uu := range users {
+		byName[uu.Username] = uu.ID
+	}
+
+	var ids []int64
+	for _, name := range r.PostForm["owner"] {
+		name = strings.TrimSpace(name)
+		if name == "" {
+			continue
+		}
+		uid, ok := byName[name]
+		if !ok {
+			u.renderProfiles(w, r, http.StatusBadRequest, withError(page{}, fmt.Sprintf("No such person: %q.", name)))
+			return
+		}
+		ids = append(ids, uid)
+	}
+	if err := u.st.SetProfileOwners(id, ids); err != nil {
+		u.fail(w, r, err)
+		return
+	}
+	http.Redirect(w, r, "/profiles", http.StatusSeeOther)
+}
+
+// userProfiles sets the profiles a person owns and which of them is their default.
+// An administrator may change both; anyone else may only pick their own default
+// from the profiles they already own, because ownership is an administrator grant.
+func (u *UI) userProfiles(w http.ResponseWriter, r *http.Request) {
+	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	if err != nil {
+		u.renderUsers(w, r, http.StatusBadRequest, page{Error: "Unknown person."})
+		return
+	}
+	target, err := u.st.GetUser(id)
+	if errors.Is(err, store.ErrNotFound) {
+		u.renderUsers(w, r, http.StatusNotFound, page{Error: "That person no longer exists."})
+		return
+	} else if err != nil {
+		u.fail(w, r, err)
+		return
+	}
+
+	sess := sessionFrom(r)
+	admin := auth.IsAdmin(sess.Role)
+	if !admin && sess.Username != target.Username {
+		u.forbidden(w, r, "Only an administrator can change another person's profiles.")
+		return
+	}
+
+	defaultID, _ := strconv.ParseInt(strings.TrimSpace(r.PostFormValue("default_profile_id")), 10, 64)
+
+	if !admin {
+		if defaultID == 0 {
+			u.renderUsers(w, r, http.StatusBadRequest, page{Error: "Pick one of your profiles as the default."})
+			return
+		}
+		owns, err := u.st.UserOwnsProfile(defaultID, id)
+		if err != nil {
+			u.fail(w, r, err)
+			return
+		}
+		if !owns {
+			u.renderUsers(w, r, http.StatusForbidden, page{Error: "You can only default to a profile you own."})
+			return
+		}
+		if err := u.st.SetUserDefaultProfile(id, defaultID); err != nil {
+			u.fail(w, r, err)
+			return
+		}
+		http.Redirect(w, r, "/users", http.StatusSeeOther)
+		return
+	}
+
+	if err := u.st.SetUserProfiles(id, parseIDs(r, "profile_id"), defaultID); err != nil {
+		u.renderUsers(w, r, http.StatusBadRequest, page{Error: err.Error()})
+		return
+	}
+	http.Redirect(w, r, "/users", http.StatusSeeOther)
 }
 
 func (u *UI) profileUpdate(w http.ResponseWriter, r *http.Request) {
@@ -1373,6 +1783,18 @@ func (u *UI) renderSchedule(w http.ResponseWriter, r *http.Request, status int, 
 	p.ScheduleProfileID = prof.ID
 	p.ScheduleProfileName = prof.Name
 	p.ScheduleRows = rows
+
+	// The editor is for the profile's owners (and administrators); everyone else
+	// signed in sees the windows but no write controls.
+	mayEdit, err := u.mayEditProfile(r, id)
+	if err != nil {
+		u.fail(w, r, err)
+		return
+	}
+	p.CanEditProfile = mayEdit
+	if !mayEdit && p.Error == "" {
+		p.Error = "Only a profile's owners or an administrator can change this schedule."
+	}
 	if p.Title == "" {
 		p.Title = "Schedule · " + prof.Name
 	}
@@ -1479,10 +1901,6 @@ func (u *UI) renderUsers(w http.ResponseWriter, r *http.Request, status int, p p
 		u.fail(w, r, err)
 		return
 	}
-	profileName := make(map[int64]string, len(profiles))
-	for _, p := range profiles {
-		profileName[p.ID] = p.Name
-	}
 	devices, err := u.st.ListDevices()
 	if err != nil {
 		u.fail(w, r, err)
@@ -1496,10 +1914,30 @@ func (u *UI) renderUsers(w http.ResponseWriter, r *http.Request, status int, p p
 	}
 
 	rows := make([]userRow, 0, len(users))
+	sess := sessionFrom(r)
+	admin := auth.IsAdmin(sess.Role)
 	for _, uu := range users {
-		row := userRow{ID: uu.ID, Username: uu.Username, Role: uu.Role, DeviceCount: deviceCount[uu.Username]}
-		if uu.ProfileID != nil {
-			row.Profile = profileName[*uu.ProfileID]
+		row := userRow{
+			ID: uu.ID, Username: uu.Username, Role: uu.Role,
+			DeviceCount:     deviceCount[uu.Username],
+			CanSetOwnership: admin,
+		}
+		owned, err := u.st.ListUserProfiles(uu.ID)
+		if err != nil {
+			u.fail(w, r, err)
+			return
+		}
+		// Nothing to choose from until they own something, so no picker.
+		row.CanSetDefault = (admin || sess.Username == uu.Username) && len(owned) > 0
+		for _, o := range owned {
+			if o.IsDefault {
+				row.DefaultProfile = o.Profile.Name
+				row.DefaultProfileID = o.Profile.ID
+			}
+			row.OwnedProfiles = append(row.OwnedProfiles, ownedProfileRow{
+				ID: o.Profile.ID, Name: o.Profile.Name, IsDefault: o.IsDefault,
+			})
+			row.OwnedIDs = append(row.OwnedIDs, o.Profile.ID)
 		}
 		ips, err := u.st.ListSourceIPs(uu.ID)
 		if err != nil {
@@ -1512,6 +1950,7 @@ func (u *UI) renderUsers(w http.ResponseWriter, r *http.Request, status int, p p
 		rows = append(rows, row)
 	}
 	p.Users = rows
+	p.ProfileOptions = profiles
 	if p.Title == "" {
 		p.Title = "People"
 	}
@@ -1598,6 +2037,11 @@ type page struct {
 	CSRF    string
 	CanEdit bool
 
+	// CanEditProfile is the per-profile variant used by pages that are about ONE
+	// profile (the schedule editor), where the gate is ownership rather than the
+	// admin role.
+	CanEditProfile bool
+
 	// ProfileOptions and People populate the device form's select and owner datalist.
 	ProfileOptions []store.Profile
 	People         []string
@@ -1660,6 +2104,13 @@ type profileRow struct {
 	Schedule       string
 	DeviceCount    int
 
+	// Owners are the people this profile belongs to; CanEdit is set when the
+	// signed-in person may change it (an owner, or an administrator). Cloning is
+	// open to anyone, so CanClone is always set.
+	Owners   []string
+	CanEdit  bool
+	CanClone bool
+
 	// ActiveOverride is set when a temporary override ("pause for an hour") is in
 	// force; OverrideID names it so the page can offer "Resume now".
 	ActiveOverride string
@@ -1675,6 +2126,10 @@ type deviceRow struct {
 	ProfileID         int64
 	SelectedProfileID int64
 	Owner             string
+
+	// CanSetProfile is set when the signed-in person may point this device at a
+	// profile: its owner, or an administrator.
+	CanSetProfile bool
 }
 
 // discoveredRow is one client address seen in the query log. Known is set when a device
@@ -1694,9 +2149,26 @@ type userRow struct {
 	ID          int64
 	Username    string
 	Role        string
-	Profile     string
 	DeviceCount int
 	SourceIPs   []sourceIPRow
+
+	// OwnedProfiles is what this person owns, with the default flagged;
+	// DefaultProfile (and its id) is the one their newly adopted devices start on.
+	OwnedProfiles    []ownedProfileRow
+	OwnedIDs         []int64
+	DefaultProfile   string
+	DefaultProfileID int64
+
+	// CanSetOwnership is the administrator-only "which profiles does this person
+	// own" editor; CanSetDefault lets the person themselves pick their default.
+	CanSetOwnership bool
+	CanSetDefault   bool
+}
+
+type ownedProfileRow struct {
+	ID        int64
+	Name      string
+	IsDefault bool
 }
 
 type sourceIPRow struct {
@@ -1704,7 +2176,7 @@ type sourceIPRow struct {
 	LastSeen time.Time
 }
 
-func (u *UI) profileRows(now time.Time) ([]profileRow, int, error) {
+func (u *UI) profileRows(r *http.Request, now time.Time) ([]profileRow, int, error) {
 	profiles, err := u.st.ListProfiles()
 	if err != nil {
 		return nil, 0, err
@@ -1716,6 +2188,27 @@ func (u *UI) profileRows(now time.Time) ([]profileRow, int, error) {
 	deviceCount := make(map[int64]int, len(profiles))
 	for _, d := range devices {
 		deviceCount[d.ProfileID]++
+	}
+
+	// Which profiles the signed-in person may change: all of them for an admin,
+	// otherwise exactly the ones they own.
+	sess := sessionFrom(r)
+	admin := auth.IsAdmin(sess.Role)
+	owned := map[int64]bool{}
+	if !admin {
+		uid, err := u.sessionUserID(r)
+		if err != nil {
+			return nil, 0, err
+		}
+		if uid != 0 {
+			ids, err := u.st.OwnedProfileIDs(uid)
+			if err != nil {
+				return nil, 0, err
+			}
+			for _, id := range ids {
+				owned[id] = true
+			}
+		}
 	}
 
 	rows := make([]profileRow, 0, len(profiles))
@@ -1750,6 +2243,9 @@ func (u *UI) profileRows(now time.Time) ([]profileRow, int, error) {
 			CustomAllowed:  p.CustomAllowedDomains,
 			Schedule:       scheduleSummary(windows),
 			DeviceCount:    deviceCount[p.ID],
+			Owners:         p.Owners,
+			CanEdit:        admin || owned[p.ID],
+			CanClone:       true, // anyone may clone any profile into their own
 		}
 		if ov != nil {
 			row.OverrideID = ov.ID

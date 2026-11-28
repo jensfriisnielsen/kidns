@@ -1,8 +1,9 @@
 {{define "content"}}
 <h1>Profiles</h1>
-<p class="muted">A profile is a ruleset. Allowlists always win over blocklists.</p>
+<p class="muted">A profile is a ruleset. Allowlists always win over blocklists.
+  A profile belongs to its <em>owners</em> - only they (and administrators) can change it.
+  Anyone may <em>clone</em> any profile, and the clone becomes theirs.</p>
 
-{{if .CanEdit}}
 <section class="profile">
   <h2>Add a profile</h2>
   <form method="post" action="/profiles" class="stack">
@@ -44,7 +45,6 @@
     <button type="submit">Create profile</button>
   </form>
 </section>
-{{end}}
 
 {{range .Profiles}}
 {{$row := .}}
@@ -55,13 +55,14 @@
   </h2>
   {{if .Description}}<p class="muted">{{.Description}}</p>{{end}}
   <dl>
+    <dt>Owners</dt><dd>{{range .Owners}}<span class="tag">{{.}}</span>{{else}}<span class="muted">nobody (administrators only)</span>{{end}}</dd>
     <dt>Blocklists</dt><dd>{{range .Blocklists}}<span class="tag">{{.}}</span>{{else}}<span class="muted">none</span>{{end}}{{range .CustomBlocked}}<span class="tag custom">{{.}}</span>{{end}}</dd>
     <dt>Allowlists</dt><dd>{{range .Allowlists}}<span class="tag allow">{{.}}</span>{{else}}<span class="muted">none</span>{{end}}{{range .CustomAllowed}}<span class="tag allow custom">{{.}}</span>{{end}}</dd>
     <dt>Schedule</dt><dd>{{if .Schedule}}{{.Schedule}}{{else}}<span class="muted">always blocked (no allow windows)</span>{{end}}</dd>
     <dt>Devices</dt><dd>{{.DeviceCount}}</dd>
   </dl>
 
-  {{if $.CanEdit}}
+  {{if .CanEdit}}
   <p><a href="/profiles/{{.ID}}/schedule">Edit schedule</a></p>
   {{if .OverrideID}}
   <form method="post" action="/profiles/{{.ID}}/resume" class="inline">
@@ -78,7 +79,15 @@
   {{end}}
   {{end}}
 
-  {{if $.CanEdit}}
+  {{if .CanClone}}
+  <form method="post" action="/profiles/{{.ID}}/clone" class="inline">
+    <input type="hidden" name="csrf" value="{{$.CSRF}}">
+    <input name="name" placeholder="{{.Name}} copy" style="width:12rem">
+    <button type="submit">Clone</button>
+  </form>
+  {{end}}
+
+  {{if .CanEdit}}
   <details{{if eq .ID $.ProfileEditID}} open{{end}}>
     <summary>Edit</summary>
     {{$ids := .BlocklistIDs}}{{$aids := .AllowlistIDs}}
@@ -124,6 +133,24 @@
     <form method="post" action="/profiles/{{.ID}}/delete" class="inline" onsubmit="return confirm('Delete this profile? Devices must be moved to another profile first.')">
       <input type="hidden" name="csrf" value="{{$.CSRF}}">
       <button type="submit" class="danger">Delete profile</button>
+    </form>
+  </details>
+  {{end}}
+
+  {{if $.CanEdit}}
+  <details>
+    <summary>Owners</summary>
+    <form method="post" action="/profiles/{{.ID}}/owners" class="stack">
+      <input type="hidden" name="csrf" value="{{$.CSRF}}">
+      <fieldset>
+        <legend>Who owns this profile?</legend>
+        {{range $.People}}
+        <label class="check">
+          <input type="checkbox" name="owner" value="{{.}}"{{if hasName $row.Owners .}} checked{{end}}> {{.}}
+        </label>
+        {{else}}<p class="muted">No people yet.</p>{{end}}
+      </fieldset>
+      <button type="submit">Save owners</button>
     </form>
   </details>
   {{end}}

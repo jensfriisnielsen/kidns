@@ -84,6 +84,7 @@ func Snapshot(st *store.Store) (*Document, error) {
 			TechnitiumGroup: p.TechnitiumGroup,
 			Description:     p.Description,
 			IsUnrestricted:  p.IsUnrestricted,
+			Owners:          append([]string(nil), p.Owners...),
 			CustomBlocked:   p.CustomBlockedDomains,
 			CustomAllowed:   p.CustomAllowedDomains,
 			Schedules:       schedulesFromWindows(windows),
@@ -98,21 +99,27 @@ func Snapshot(st *store.Store) (*Document, error) {
 	}
 
 	for _, d := range devices {
-		name, ok := profileName[d.ProfileID]
-		if !ok {
-			return nil, fmt.Errorf("device %q references missing profile id %d", d.Name, d.ProfileID)
+		row := Device{
+			Name:  d.Name,
+			MAC:   d.MAC,
+			IP:    d.IP,
+			Owner: d.Owner,
 		}
-		doc.Devices = append(doc.Devices, Device{
-			Name:    d.Name,
-			MAC:     d.MAC,
-			IP:      d.IP,
-			Owner:   d.Owner,
-			Profile: name,
-		})
+		// A device may have no profile of its own (it then follows its owner's
+		// default, then the service default), so 0 renders as an absent key.
+		if d.ProfileID != 0 {
+			name, ok := profileName[d.ProfileID]
+			if !ok {
+				return nil, fmt.Errorf("device %q references missing profile id %d", d.Name, d.ProfileID)
+			}
+			row.Profile = name
+		}
+		doc.Devices = append(doc.Devices, row)
 	}
 
 	// People. Source IPs are runtime-only (they churn with DHCP/mobile), so the
-	// document carries who someone is, not where they have been seen.
+	// document carries who someone is, not where they have been seen. Ownership is
+	// on the profiles (their `owners` list); a person only carries their default.
 	users, err := st.ListUsers()
 	if err != nil {
 		return nil, fmt.Errorf("listing users: %w", err)
@@ -120,7 +127,7 @@ func Snapshot(st *store.Store) (*Document, error) {
 	for _, u := range users {
 		row := User{Username: u.Username, Role: u.Role}
 		if u.ProfileID != nil {
-			row.Profile = profileName[*u.ProfileID]
+			row.DefaultProfile = profileName[*u.ProfileID]
 		}
 		doc.Users = append(doc.Users, row)
 	}

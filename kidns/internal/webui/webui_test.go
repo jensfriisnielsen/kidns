@@ -22,6 +22,7 @@ import (
 const (
 	sharedPassword = "correct-horse"
 	leaPassword    = "lea-secret"
+	samPassword    = "sam-secret"
 )
 
 // Addresses are built from octets rather than written as literals: literal IPs
@@ -40,9 +41,16 @@ type fixture struct {
 	st  *store.Store
 	p   *store.Profile
 	lea *store.User
+	// sam is a plain user who owns NOTHING, for the "no rights" side of the
+	// ownership gates (lea owns the seeded profile).
+	sam *store.User
 }
 
-func newFixture(t *testing.T) fixture {
+func newFixture(t *testing.T) fixture { return newFixtureWith(t, nil) }
+
+// newFixtureWith builds the standard fixture and lets a test tweak the UI options
+// (the trusted-proxy tests need that).
+func newFixtureWith(t *testing.T, tweak func(*Options)) fixture {
 	t.Helper()
 	st, err := store.Open(filepath.Join(t.TempDir(), "kidns.db"))
 	if err != nil {
@@ -54,9 +62,14 @@ func newFixture(t *testing.T) fixture {
 	if err := st.CreateProfile(p); err != nil {
 		t.Fatalf("seed profile: %v", err)
 	}
+	// Creating a user with a ProfileID makes them that profile's owner and default.
 	lea := &store.User{Username: "lea", Role: store.RoleUser, ProfileID: &p.ID, PasswordHash: auth.HashPassword(leaPassword)}
 	if err := st.CreateUser(lea); err != nil {
 		t.Fatalf("seed user: %v", err)
+	}
+	sam := &store.User{Username: "sam", Role: store.RoleUser, PasswordHash: auth.HashPassword(samPassword)}
+	if err := st.CreateUser(sam); err != nil {
+		t.Fatalf("seed second user: %v", err)
 	}
 	if err := st.CreateDevice(&store.Device{Name: "Lea iPad", IP: knownAddr, MAC: "aa:bb:cc:dd:ee:ff", ProfileID: p.ID, Owner: "lea"}); err != nil {
 		t.Fatalf("seed device: %v", err)
@@ -74,17 +87,21 @@ func newFixture(t *testing.T) fixture {
 	tc := technitium.NewClient("[IP_ADDRESS]", "token", "app", "cls")
 	sched := scheduler.New(st, tc, time.Minute)
 
-	ui, err := New(Options{
+	opt := Options{
 		Store:        st,
 		Technitium:   tc,
 		Scheduler:    sched,
 		PasswordHash: auth.HashPassword(sharedPassword),
 		Sessions:     auth.NewSessionStore(),
-	})
+	}
+	if tweak != nil {
+		tweak(&opt)
+	}
+	ui, err := New(opt)
 	if err != nil {
 		t.Fatalf("new ui: %v", err)
 	}
-	return fixture{ui: ui, st: st, p: p, lea: lea}
+	return fixture{ui: ui, st: st, p: p, lea: lea, sam: sam}
 }
 
 func do(ui *UI, req *http.Request) *httptest.ResponseRecorder {
@@ -318,6 +335,12 @@ func userLogin(t *testing.T, f fixture) (*http.Cookie, string) {
 	return loginAndCSRF(t, f, url.Values{"username": {"lea"}, "password": {leaPassword}})
 }
 
+// samLogin signs in as the plain user who owns no profiles.
+func samLogin(t *testing.T, f fixture) (*http.Cookie, string) {
+	t.Helper()
+	return loginAndCSRF(t, f, url.Values{"username": {"sam"}, "password": {samPassword}})
+}
+
 func postAs(ui *UI, path string, form url.Values, cookie *http.Cookie) *httptest.ResponseRecorder {
 	req := postForm(path, form)
 	req.AddCookie(cookie)
@@ -504,26 +527,42 @@ func TestAdminDeletesDevice(t *testing.T) {
 	}
 }
 
-func TestDevicesPageHidesWriteControlsFromNonAdmins(t *testing.T) {
+// TestDevicesPageGatesWriteControls: an admin gets the full page; the device's
+// owner gets ONLY the "which profile is this on" control; someone with no devices
+// gets nothing to write at all.
+func TestDevicesPageGatesWriteControls(t *testing.T) {
 	f := newFixture(t)
 
 	adminCookie, _ := adminLogin(t, f)
 	body := getAs(f.ui, "/devices", adminCookie).Body.String()
-	for _, want := range []string{`name="csrf"`, "Add a device", "/devices/"} {
+	for _, want := range []string{`name="csrf"`, "Add a device", "Seen on your network", "/devices/"} {
 		if !strings.Contains(body, want) {
 			t.Fatalf("admin devices page missing %q", want)
 		}
 	}
 
-	userCookie, _ := userLogin(t, f)
-	ubody := getAs(f.ui, "/devices", userCookie).Body.String()
-	for _, unwanted := range []string{`name="csrf"`, "Add a device"} {
-		if strings.Contains(ubody, unwanted) {
-			t.Fatalf("non-admin devices page leaked write controls: %q", unwanted)
+	// lea owns the seeded device, so she may repoint it - and nothing else.
+	ownerCookie, _ := userLogin(t, f)
+	obody := getAs(f.ui, "/devices", ownerCookie).Body.String()
+	if !strings.Contains(obody, `action="/devices/`) {
+		t.Fatal("a device's owner should be able to change its profile")
+	}
+	for _, unwanted := range []string{"Add a device", "Seen on your network", "Delete", "Save changes"} {
+		if strings.Contains(obody, unwanted) {
+			t.Fatalf("device owner page leaked %q", unwanted)
 		}
 	}
-	if !strings.Contains(ubody, "Lea iPad") {
-		t.Fatalf("non-admin page should still list devices")
+	if !strings.Contains(obody, "Lea iPad") {
+		t.Fatal("the owner page should still list devices")
+	}
+
+	// sam owns no devices and no profiles: no write controls whatsoever.
+	samCookie, _ := samLogin(t, f)
+	sbody := getAs(f.ui, "/devices", samCookie).Body.String()
+	for _, unwanted := range []string{`name="csrf"`, "Add a device", "Seen on your network"} {
+		if strings.Contains(sbody, unwanted) {
+			t.Fatalf("non-owner devices page leaked %q", unwanted)
+		}
 	}
 }
 
@@ -747,26 +786,41 @@ func TestUnknownRoleIsRejected(t *testing.T) {
 	}
 }
 
-func TestUsersPageHidesRoleControlFromNonAdmins(t *testing.T) {
+// TestUsersPageGatesTheRoleAndProfileControls: roles are an administrator's tool,
+// and profile ownership is too - a person only gets a default picker for their own
+// profiles.
+func TestUsersPageGatesTheRoleAndProfileControls(t *testing.T) {
 	f := newFixture(t)
+	roleForm := `action="/users/` + strconv.FormatInt(f.lea.ID, 10) + `/role"`
 
 	adminCookie, _ := adminLogin(t, f)
 	body := getAs(f.ui, "/users", adminCookie).Body.String()
-	for _, want := range []string{`name="csrf"`, `name="role"`, "/users/"} {
+	for _, want := range []string{roleForm, `name="role"`, "Save profiles", "kids"} {
 		if !strings.Contains(body, want) {
 			t.Fatalf("admin people page missing %q", want)
 		}
 	}
 
-	userCookie, _ := userLogin(t, f)
-	ubody := getAs(f.ui, "/users", userCookie).Body.String()
-	for _, unwanted := range []string{`name="csrf"`, `name="role"`} {
-		if strings.Contains(ubody, unwanted) {
-			t.Fatalf("non-admin people page leaked the role control: %q", unwanted)
-		}
+	// lea may pick her own default (she owns "kids"), but not her role.
+	ownerCookie, _ := userLogin(t, f)
+	obody := getAs(f.ui, "/users", ownerCookie).Body.String()
+	if !strings.Contains(obody, "Set default") {
+		t.Fatal("an owner should get a default picker")
 	}
-	if !strings.Contains(ubody, "lea") {
-		t.Fatalf("non-admin page should still list people")
+	if strings.Contains(obody, roleForm) || strings.Contains(obody, `name="role"`) {
+		t.Fatal("the role control is an administrator's tool")
+	}
+	if !strings.Contains(obody, "lea") {
+		t.Fatal("the people page should still list people")
+	}
+
+	// sam owns nothing: no profile controls, no role control, no CSRF to carry.
+	samCookie, _ := samLogin(t, f)
+	sbody := getAs(f.ui, "/users", samCookie).Body.String()
+	for _, unwanted := range []string{`name="csrf"`, roleForm, "Set default", "Save profiles"} {
+		if strings.Contains(sbody, unwanted) {
+			t.Fatalf("non-admin people page leaked %q", unwanted)
+		}
 	}
 }
 
@@ -945,26 +999,103 @@ func TestAdminDeletesUnusedProfile(t *testing.T) {
 	}
 }
 
-func TestNonAdminCannotChangeProfiles(t *testing.T) {
+// TestNonOwnerCannotChangeProfiles: a plain user who owns nothing may not touch a
+// profile that belongs to someone else. (Creating and cloning is a separate,
+// deliberately open path - see TestAnyoneCanCreateAndOwnAProfile.)
+func TestNonOwnerCannotChangeProfiles(t *testing.T) {
 	f := newFixture(t)
-	cookie, csrf := userLogin(t, f) // lea is a plain user
+	cookie, csrf := samLogin(t, f) // sam owns nothing
 	id := strconv.FormatInt(f.p.ID, 10)
 
 	for _, tc := range []struct {
 		path string
 		form url.Values
 	}{
-		{"/profiles", url.Values{"csrf": {csrf}, "name": {"Sneaky"}}},
 		{"/profiles/" + id, url.Values{"csrf": {csrf}, "name": {"Hijacked"}}},
 		{"/profiles/" + id + "/delete", url.Values{"csrf": {csrf}}},
+		{"/profiles/" + id + "/schedule", url.Values{"csrf": {csrf}, "schedule_day": {"1"}, "schedule_start": {"00:00"}, "schedule_end": {"23:59"}}},
+		{"/profiles/" + id + "/pause", url.Values{"csrf": {csrf}, "minutes": {"30"}}},
+		{"/profiles/" + id + "/resume", url.Values{"csrf": {csrf}}},
 	} {
-		if rec := postAs(f.ui, tc.path, tc.form, cookie); rec.Code != http.StatusForbidden {
-			t.Fatalf("non-admin %s: code=%d, want 403", tc.path, rec.Code)
+		rec := postAs(f.ui, tc.path, tc.form, cookie)
+		if rec.Code != http.StatusForbidden {
+			t.Fatalf("non-owner %s: code=%d, want 403", tc.path, rec.Code)
+		}
+		if !strings.Contains(rec.Body.String(), "administrator") {
+			t.Fatalf("non-owner %s: the refusal should explain itself", tc.path)
 		}
 	}
 	if p, _ := f.st.GetProfile(f.p.ID); p.Name != "kids" {
-		t.Fatalf("non-admin changed the profile name to %q", p.Name)
+		t.Fatalf("non-owner changed the profile name to %q", p.Name)
 	}
+	if windows, _ := f.st.ListScheduleWindows(f.p.ID); len(windows) != 3 {
+		t.Fatalf("non-owner changed the schedule (%d windows)", len(windows))
+	}
+}
+
+// TestOwnerCanChangeTheirOwnProfile is the other half of the gate: lea owns the
+// seeded "kids" profile and is NOT an admin, yet she may edit it.
+func TestOwnerCanChangeTheirOwnProfile(t *testing.T) {
+	f := newFixture(t)
+	cookie, csrf := userLogin(t, f) // lea, role user, owns "kids"
+	id := strconv.FormatInt(f.p.ID, 10)
+
+	rec := postAs(f.ui, "/profiles/"+id, url.Values{
+		"csrf": {csrf}, "name": {"kids"}, "description": {"renamed by its owner"},
+	}, cookie)
+	if rec.Code != http.StatusSeeOther {
+		t.Fatalf("owner edit: code=%d, want 303", rec.Code)
+	}
+	if p, _ := f.st.GetProfile(f.p.ID); p.Description != "renamed by its owner" {
+		t.Fatalf("owner's edit did not land: %+v", p)
+	}
+
+	rec = postAs(f.ui, "/profiles/"+id+"/pause", url.Values{"csrf": {csrf}, "minutes": {"30"}}, cookie)
+	if rec.Code != http.StatusSeeOther {
+		t.Fatalf("owner pause: code=%d, want 303", rec.Code)
+	}
+	if ov, _ := f.st.GetActiveOverride(f.p.ID, time.Now()); ov == nil {
+		t.Fatal("owner's pause did not create an override")
+	}
+}
+
+// TestAnyoneCanCreateAndOwnAProfile: making a profile is open to any signed-in
+// person and they own what they made - that is how someone builds their own set.
+func TestAnyoneCanCreateAndOwnAProfile(t *testing.T) {
+	f := newFixture(t)
+	cookie, csrf := samLogin(t, f)
+
+	rec := postAs(f.ui, "/profiles", url.Values{"csrf": {csrf}, "name": {"Sam's rules"}}, cookie)
+	if rec.Code != http.StatusSeeOther {
+		t.Fatalf("create: code=%d, want 303 (anyone signed in may create)", rec.Code)
+	}
+	created := profileNamed(t, f.st, "Sam's rules")
+	owns, err := f.st.UserOwnsProfile(created.ID, f.sam.ID)
+	if err != nil {
+		t.Fatalf("owns: %v", err)
+	}
+	if !owns {
+		t.Fatal("the creator should own the profile they made")
+	}
+	if created.TechnitiumGroup != "sam-s-rules" && !strings.HasPrefix(created.TechnitiumGroup, "sam") {
+		t.Fatalf("unexpected group %q", created.TechnitiumGroup)
+	}
+}
+
+// profileNamed finds a profile by name in the store.
+func profileNamed(t *testing.T, st *store.Store, name string) store.Profile {
+	t.Helper()
+	profiles, err := st.ListProfiles()
+	if err != nil {
+		t.Fatalf("list profiles: %v", err)
+	}
+	for _, p := range profiles {
+		if p.Name == name {
+			return p
+		}
+	}
+	t.Fatalf("no profile called %q", name)
+	return store.Profile{}
 }
 
 func TestProfileWriteRejectedWithoutCSRF(t *testing.T) {
@@ -981,26 +1112,47 @@ func TestProfileWriteRejectedWithoutCSRF(t *testing.T) {
 	}
 }
 
-func TestProfilesPageHidesWriteControlsFromNonAdmins(t *testing.T) {
+// TestProfilesPageGatesWriteControls checks the three audiences: an admin gets
+// everything; a profile's owner gets its edit controls but not the owners editor;
+// a plain user who owns nothing gets only create + clone.
+func TestProfilesPageGatesWriteControls(t *testing.T) {
 	f := newFixture(t)
 
 	adminCookie, _ := adminLogin(t, f)
 	body := getAs(f.ui, "/profiles", adminCookie).Body.String()
-	for _, want := range []string{"Add a profile", `name="csrf"`, `action="/profiles"`} {
+	for _, want := range []string{"Add a profile", `name="csrf"`, `action="/profiles"`, "Save profile", "Save owners", "Clone"} {
 		if !strings.Contains(body, want) {
 			t.Fatalf("admin profiles page missing %q", want)
 		}
 	}
 
-	userCookie, _ := userLogin(t, f)
-	ubody := getAs(f.ui, "/profiles", userCookie).Body.String()
-	for _, unwanted := range []string{`name="csrf"`, "Add a profile", "Save profile"} {
-		if strings.Contains(ubody, unwanted) {
-			t.Fatalf("non-admin profiles page leaked %q", unwanted)
+	// lea OWNS "kids": she may edit it, but granting ownership is an admin's call.
+	ownerCookie, _ := userLogin(t, f)
+	obody := getAs(f.ui, "/profiles", ownerCookie).Body.String()
+	for _, want := range []string{"Add a profile", "Save profile", "Clone"} {
+		if !strings.Contains(obody, want) {
+			t.Fatalf("owner's profiles page missing %q", want)
 		}
 	}
-	if !strings.Contains(ubody, "kids") {
-		t.Fatalf("non-admin page should still list profiles")
+	if strings.Contains(obody, "Save owners") {
+		t.Fatal("the owners editor should be an administrator's tool")
+	}
+
+	// sam owns nothing: create and clone only.
+	samCookie, _ := samLogin(t, f)
+	sbody := getAs(f.ui, "/profiles", samCookie).Body.String()
+	for _, want := range []string{"Add a profile", "Clone"} {
+		if !strings.Contains(sbody, want) {
+			t.Fatalf("non-owner profiles page missing %q", want)
+		}
+	}
+	for _, unwanted := range []string{"Save profile", "Save owners"} {
+		if strings.Contains(sbody, unwanted) {
+			t.Fatalf("non-owner profiles page leaked %q", unwanted)
+		}
+	}
+	if !strings.Contains(sbody, "kids") {
+		t.Fatal("non-owner page should still list profiles")
 	}
 }
 
@@ -1097,27 +1249,50 @@ func TestScheduleRejectsPartialAndZeroLengthRows(t *testing.T) {
 	}
 }
 
-func TestNonAdminCannotSaveScheduleOrSeeTheEditor(t *testing.T) {
+// TestNonOwnerCannotSaveScheduleOrSeeTheEditor: the schedule editor is for a
+// profile's owners; someone else sees the windows but no write controls.
+func TestNonOwnerCannotSaveScheduleOrSeeTheEditor(t *testing.T) {
 	f := newFixture(t)
-	cookie, csrf := userLogin(t, f)
+	cookie, csrf := samLogin(t, f) // sam owns nothing
 	path := "/profiles/" + strconv.FormatInt(f.p.ID, 10) + "/schedule"
 	before, _ := f.st.ListScheduleWindows(f.p.ID)
 
 	rec := postAs(f.ui, path, url.Values{"csrf": {csrf}, "schedule_day": {"1"}, "schedule_start": {"00:00"}, "schedule_end": {"23:59"}}, cookie)
 	if rec.Code != http.StatusForbidden {
-		t.Fatalf("non-admin save: code=%d, want 403", rec.Code)
+		t.Fatalf("non-owner save: code=%d, want 403", rec.Code)
 	}
 	after, _ := f.st.ListScheduleWindows(f.p.ID)
 	if len(after) != len(before) {
-		t.Fatal("non-admin changed the schedule")
+		t.Fatal("non-owner changed the schedule")
 	}
 
 	body := getAs(f.ui, path, cookie).Body.String()
 	if strings.Contains(body, `name="csrf"`) || strings.Contains(body, "Save schedule") {
-		t.Fatal("the non-admin schedule page leaked the write controls")
+		t.Fatal("the non-owner schedule page leaked the write controls")
 	}
 	if !strings.Contains(body, "administrator") {
-		t.Fatal("the non-admin schedule page should explain the refusal")
+		t.Fatal("the non-owner schedule page should explain the refusal")
+	}
+}
+
+// TestOwnerSeesTheScheduleEditor: the profile's owner (a plain user) gets the
+// editor even though she is not an administrator.
+func TestOwnerSeesTheScheduleEditor(t *testing.T) {
+	f := newFixture(t)
+	cookie, csrf := userLogin(t, f) // lea owns "kids"
+	path := "/profiles/" + strconv.FormatInt(f.p.ID, 10) + "/schedule"
+
+	body := getAs(f.ui, path, cookie).Body.String()
+	if !strings.Contains(body, "Save schedule") || !strings.Contains(body, `name="csrf"`) {
+		t.Fatal("the owner should see the schedule editor")
+	}
+
+	rec := postAs(f.ui, path, url.Values{"csrf": {csrf}, "schedule_day": {"3"}, "schedule_start": {"08:00"}, "schedule_end": {"18:00"}}, cookie)
+	if rec.Code != http.StatusSeeOther {
+		t.Fatalf("owner save: code=%d, want 303", rec.Code)
+	}
+	if windows, _ := f.st.ListScheduleWindows(f.p.ID); len(windows) != 1 {
+		t.Fatalf("windows = %d, want 1", len(windows))
 	}
 }
 
@@ -1137,19 +1312,27 @@ func TestScheduleWriteRejectedWithoutCSRF(t *testing.T) {
 	}
 }
 
-func TestProfilesPageLinksToTheScheduleEditorForAdmins(t *testing.T) {
+// TestProfilesPageLinksToTheScheduleEditor: the link follows ownership, not the
+// admin role.
+func TestProfilesPageLinksToTheScheduleEditor(t *testing.T) {
 	f := newFixture(t)
+	schedulePath := "/profiles/" + strconv.FormatInt(f.p.ID, 10) + "/schedule"
 
 	adminCookie, _ := adminLogin(t, f)
-	body := getAs(f.ui, "/profiles", adminCookie).Body.String()
-	if !strings.Contains(body, "/profiles/"+strconv.FormatInt(f.p.ID, 10)+"/schedule") {
-		t.Fatal("admin profiles page should link to the schedule editor")
+	if body := getAs(f.ui, "/profiles", adminCookie).Body.String(); !strings.Contains(body, schedulePath) {
+		t.Fatal("an administrator's profiles page should link to the schedule editor")
 	}
 
-	userCookie, _ := userLogin(t, f)
-	ubody := getAs(f.ui, "/profiles", userCookie).Body.String()
-	if strings.Contains(ubody, "/schedule") {
-		t.Fatal("non-admin profiles page should not link to the schedule editor")
+	// lea owns "kids".
+	ownerCookie, _ := userLogin(t, f)
+	if body := getAs(f.ui, "/profiles", ownerCookie).Body.String(); !strings.Contains(body, schedulePath) {
+		t.Fatal("an owner's profiles page should link to the schedule editor")
+	}
+
+	// sam owns nothing, so he gets no editor link for it.
+	samCookie, _ := samLogin(t, f)
+	if body := getAs(f.ui, "/profiles", samCookie).Body.String(); strings.Contains(body, "/schedule") {
+		t.Fatal("a non-owner profiles page should not link to the schedule editor")
 	}
 }
 
@@ -1261,29 +1444,42 @@ func TestPauseRejectsBadMinutes(t *testing.T) {
 	}
 }
 
-func TestNonAdminCannotUseTheKillSwitchOrPause(t *testing.T) {
+// TestKillSwitchStaysAdminOnlyAndPauseFollowsOwnership: the kill switch is a
+// household-wide action (admins only); pausing one profile needs ownership of it.
+func TestKillSwitchStaysAdminOnlyAndPauseFollowsOwnership(t *testing.T) {
 	f := newFixture(t)
-	cookie, csrf := userLogin(t, f) // lea is a plain user
 	id := strconv.FormatInt(f.p.ID, 10)
 
+	// sam owns nothing: neither action is his.
+	samCookie, samCSRF := samLogin(t, f)
 	for _, tc := range []struct {
 		path string
 		form url.Values
 	}{
-		{"/killswitch", url.Values{"csrf": {csrf}, "minutes": {"30"}}},
-		{"/killswitch/resume", url.Values{"csrf": {csrf}}},
-		{"/profiles/" + id + "/pause", url.Values{"csrf": {csrf}, "minutes": {"30"}}},
-		{"/profiles/" + id + "/resume", url.Values{"csrf": {csrf}}},
+		{"/killswitch", url.Values{"csrf": {samCSRF}, "minutes": {"30"}}},
+		{"/killswitch/resume", url.Values{"csrf": {samCSRF}}},
+		{"/profiles/" + id + "/pause", url.Values{"csrf": {samCSRF}, "minutes": {"30"}}},
+		{"/profiles/" + id + "/resume", url.Values{"csrf": {samCSRF}}},
 	} {
-		if rec := postAs(f.ui, tc.path, tc.form, cookie); rec.Code != http.StatusForbidden {
-			t.Fatalf("non-admin %s: code=%d, want 403", tc.path, rec.Code)
+		if rec := postAs(f.ui, tc.path, tc.form, samCookie); rec.Code != http.StatusForbidden {
+			t.Fatalf("non-owner %s: code=%d, want 403", tc.path, rec.Code)
 		}
 	}
-	if ks, _ := f.st.GetKillSwitch(); ks.Active {
-		t.Fatal("non-admin activated the kill switch")
+
+	// lea owns "kids": she may pause it, but the kill switch stays an admin's.
+	leaCookie, leaCSRF := userLogin(t, f)
+	if rec := postAs(f.ui, "/killswitch", url.Values{"csrf": {leaCSRF}, "minutes": {"30"}}, leaCookie); rec.Code != http.StatusForbidden {
+		t.Fatalf("kill switch: code=%d, want 403 for a non-admin", rec.Code)
 	}
-	if ov, _ := f.st.GetActiveOverride(f.p.ID, time.Now()); ov != nil {
-		t.Fatal("non-admin paused a profile")
+	if rec := postAs(f.ui, "/profiles/"+id+"/pause", url.Values{"csrf": {leaCSRF}, "minutes": {"30"}}, leaCookie); rec.Code != http.StatusSeeOther {
+		t.Fatalf("owner pause: code=%d, want 303", rec.Code)
+	}
+
+	if ks, _ := f.st.GetKillSwitch(); ks.Active {
+		t.Fatal("a non-admin activated the kill switch")
+	}
+	if ov, _ := f.st.GetActiveOverride(f.p.ID, time.Now()); ov == nil {
+		t.Fatal("the owner's pause did not take effect")
 	}
 }
 
