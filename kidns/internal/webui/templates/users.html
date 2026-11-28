@@ -6,8 +6,8 @@
   <tbody>
   {{range .Users}}
     <tr>
-      <td><strong>{{.Username}}</strong></td>
-      <td>
+      <td data-label="Person"><strong>{{.Username}}</strong></td>
+      <td data-label="Role">
         {{if $.CanEdit}}
         <form method="post" action="/users/{{.ID}}/role" class="inline">
           <input type="hidden" name="csrf" value="{{$.CSRF}}">
@@ -19,9 +19,9 @@
         </form>
         {{else}}{{if eq .Role "admin"}}<span class="pill">admin</span>{{else}}user{{end}}{{end}}
       </td>
-      <td>{{if .Profile}}{{.Profile}}{{else}}<span class="muted">—</span>{{end}}</td>
-      <td>{{.DeviceCount}}</td>
-      <td>
+      <td data-label="Default profile">{{if .Profile}}{{.Profile}}{{else}}<span class="muted">—</span>{{end}}</td>
+      <td data-label="Devices">{{.DeviceCount}}</td>
+      <td data-label="Seen at">
         {{range .SourceIPs}}<span class="tag" title="last seen {{.LastSeen.Format "2006-01-02 15:04"}}">{{.IP}}</span>{{else}}<span class="muted">—</span>{{end}}
       </td>
     </tr>

@@ -148,8 +148,13 @@ this order, each independently deployable:
    the overview has a kill-switch form (pause all blocking for N minutes, optional
    reason, resume now) and each profile card has "pause for N minutes" / "resume now".
    Minutes are validated 1..10080 so a typo cannot pause forever.
-6. **Mobile polish**: the tables are the weak point; consider card layout under
-   ~640px.
+6. ~~**Mobile polish**~~ **DONE** (kidns `master`): under 40rem every table
+   collapses into stacked cards - each `td` carries a `data-label` and the CSS
+   renders it as the field name; empty-state rows stay plain text. The header
+   wraps its nav onto a second, horizontally scrollable row and the profile
+   `<dl>` goes single-column. Verified by rendering the real templates in a
+   browser at 375px and 1280px (no horizontal overflow, desktop tables
+   unchanged).
 
 Keep forms plain POST + redirect (a successful POST should redirect, so refresh
 does not resubmit); htmx is only needed for inline partials.

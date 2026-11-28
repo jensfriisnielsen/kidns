@@ -95,3 +95,31 @@ table.grid td { padding: 0.35rem 0.4rem; }
 .login label { display: block; font-size: 0.85rem; color: var(--muted); margin-bottom: 0.25rem; }
 .login input { width: 100%; padding: 0.5rem; border: 1px solid var(--line); border-radius: 8px; margin-bottom: 0.9rem; font: inherit; }
 .login button { width: 100%; }
+
+/* Narrow screens: tables become stacked cards, using each cell's data-label. */
+@media (max-width: 40rem) {
+  header { flex-wrap: wrap; gap: 0.5rem 1rem; padding: 0.6rem 1rem; }
+  nav { order: 3; flex-basis: 100%; gap: 0.9rem; overflow-x: auto; white-space: nowrap; -webkit-overflow-scrolling: touch; }
+  .who { margin-left: auto; }
+  main { padding: 1rem 0.9rem 3rem; }
+  footer { padding: 0.75rem 0.9rem 2rem; }
+
+  table { border: 0; background: none; border-radius: 0; overflow: visible; }
+  table thead { display: none; }
+  table tbody tr { display: block; background: var(--panel); border: 1px solid var(--line); border-radius: 10px; margin-bottom: 0.75rem; padding: 0.2rem 0.8rem; }
+  /* Empty-state rows are plain text, not a card. */
+  table tbody tr:has(td[colspan]) { background: none; border: 0; padding: 0; margin-bottom: 0.5rem; }
+  table tbody td[colspan] { border-bottom: 0; padding: 0.3rem 0; }
+  table tbody td { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0.25rem 0.75rem; border-bottom: 1px solid var(--line); padding: 0.45rem 0; }
+  table tbody tr td:last-child { border-bottom: 0; }
+  table tbody td[data-label]::before { content: attr(data-label); flex: 0 0 6.5rem; color: var(--muted); font-size: 0.75rem; text-transform: uppercase; letter-spacing: 0.03em; }
+  table tbody td.muted { color: var(--muted); }
+  table.grid td { padding: 0.45rem 0; }
+  table.grid input, table.grid select { width: auto; flex: 1 1 8rem; min-width: 0; }
+  table.grid td::before { flex-basis: 7.5rem; }
+
+  form.inline { flex-wrap: wrap; }
+  .profile dl { grid-template-columns: 1fr; gap: 0.15rem; }
+  .profile dt { margin-top: 0.4rem; }
+  .card { flex: 1 1 7rem; }
+}

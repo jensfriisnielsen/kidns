@@ -11,13 +11,13 @@
     <tbody>
     {{range .ScheduleRows}}
       <tr>
-        <td>
+        <td data-label="Day">
           <select name="schedule_day">
             {{range dayOptions .Day}}<option value="{{.Value}}"{{if .Selected}} selected{{end}}>{{.Label}}</option>{{end}}
           </select>
         </td>
-        <td><input type="time" name="schedule_start" value="{{.Start}}"></td>
-        <td><input type="time" name="schedule_end" value="{{.End}}"></td>
+        <td data-label="Blocking off from"><input type="time" name="schedule_start" value="{{.Start}}"></td>
+        <td data-label="until"><input type="time" name="schedule_end" value="{{.End}}"></td>
       </tr>
     {{end}}
     </tbody>

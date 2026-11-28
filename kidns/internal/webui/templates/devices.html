@@ -36,10 +36,10 @@
   {{range .Devices}}
     {{$row := .}}
     <tr>
-      <td>{{.Name}}</td>
-      <td>{{.IP}}</td>
-      <td>{{if .MAC}}{{.MAC}}{{else}}<span class="muted">—</span>{{end}}</td>
-      <td>
+      <td data-label="Device">{{.Name}}</td>
+      <td data-label="IP">{{.IP}}</td>
+      <td data-label="MAC">{{if .MAC}}{{.MAC}}{{else}}<span class="muted">—</span>{{end}}</td>
+      <td data-label="Profile">
         {{if $.CanEdit}}
         <form method="post" action="/devices/{{.ID}}/profile" class="inline">
           <input type="hidden" name="csrf" value="{{$.CSRF}}">
@@ -50,9 +50,9 @@
         </form>
         {{else}}{{.Profile}}{{end}}
       </td>
-      <td>{{if .Owner}}{{.Owner}}{{else}}<span class="muted">—</span>{{end}}</td>
+      <td data-label="Belongs to">{{if .Owner}}{{.Owner}}{{else}}<span class="muted">—</span>{{end}}</td>
       {{if $.CanEdit}}
-      <td>
+      <td data-label="Manage">
         <details{{if eq .ID $.EditID}} open{{end}}>
           <summary>Edit</summary>
           <form method="post" action="/devices/{{.ID}}" class="stack">

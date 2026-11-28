@@ -39,12 +39,12 @@
   <tbody>
   {{range .Profiles}}
     <tr>
-      <td><strong>{{.Name}}</strong>{{if .IsUnrestricted}} <span class="pill">unrestricted</span>{{end}}</td>
-      <td>{{if .Blocking}}<span class="pill on">blocking</span>{{else}}<span class="pill off">allowed</span>{{end}}</td>
-      <td>{{range .Blocklists}}<span class="tag">{{.}}</span>{{else}}<span class="muted">—</span>{{end}}{{range .CustomBlocked}}<span class="tag custom">{{.}}</span>{{end}}</td>
-      <td>{{range .Allowlists}}<span class="tag allow">{{.}}</span>{{else}}<span class="muted">—</span>{{end}}{{range .CustomAllowed}}<span class="tag allow custom">{{.}}</span>{{end}}</td>
-      <td>{{if .Schedule}}{{.Schedule}}{{else}}<span class="muted">always blocked</span>{{end}}</td>
-      <td>{{.DeviceCount}}</td>
+      <td data-label="Profile"><strong>{{.Name}}</strong>{{if .IsUnrestricted}} <span class="pill">unrestricted</span>{{end}}</td>
+      <td data-label="Right now">{{if .Blocking}}<span class="pill on">blocking</span>{{else}}<span class="pill off">allowed</span>{{end}}</td>
+      <td data-label="Blocked by">{{range .Blocklists}}<span class="tag">{{.}}</span>{{else}}<span class="muted">—</span>{{end}}{{range .CustomBlocked}}<span class="tag custom">{{.}}</span>{{end}}</td>
+      <td data-label="Allowed by">{{range .Allowlists}}<span class="tag allow">{{.}}</span>{{else}}<span class="muted">—</span>{{end}}{{range .CustomAllowed}}<span class="tag allow custom">{{.}}</span>{{end}}</td>
+      <td data-label="Schedule">{{if .Schedule}}{{.Schedule}}{{else}}<span class="muted">always blocked</span>{{end}}</td>
+      <td data-label="Devices">{{.DeviceCount}}</td>
     </tr>
   {{else}}
     <tr><td colspan="6" class="muted">No profiles yet.</td></tr>

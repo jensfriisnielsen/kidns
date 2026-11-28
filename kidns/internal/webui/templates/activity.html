@@ -5,7 +5,7 @@
   <thead><tr><th>When</th><th>Device IP</th><th>Query</th><th>Type</th></tr></thead>
   <tbody>
   {{range .Alerts}}
-    <tr><td>{{.EventTS.Format "2006-01-02 15:04"}}</td><td>{{.ClientIP}}</td><td>{{.QName}}</td><td>{{.QType}}</td></tr>
+    <tr><td data-label="When">{{.EventTS.Format "2006-01-02 15:04"}}</td><td data-label="Device IP">{{.ClientIP}}</td><td data-label="Query">{{.QName}}</td><td data-label="Type">{{.QType}}</td></tr>
   {{else}}
     <tr><td colspan="4" class="muted">No alerts recorded.</td></tr>
   {{end}}
