@@ -42,12 +42,18 @@ type Config struct {
 	// OpenID Connect (optional). When Issuer and ClientID are set, the web UI
 	// offers SSO and user roles come from the IdP's groups; the shared password
 	// stays as a break-glass admin.
-	OIDCIssuer         string
-	OIDCClientID       string
-	OIDCClientSecret   string
-	OIDCRedirectURL    string
-	OIDCAdminGroup     string
-	OIDCDefaultProfile string
+	OIDCIssuer       string
+	OIDCClientID     string
+	OIDCClientSecret string
+	OIDCRedirectURL  string
+	OIDCAdminGroup   string
+
+	// Defaults for a NEW user when nothing else sets them - a person created on
+	// their first OIDC login, or by `kidns passwd` without an explicit flag. For
+	// OIDC-provisioned users an admin group still takes precedence over
+	// DefaultRole: a member is always made an admin.
+	DefaultRole    string // "admin" or "user"
+	DefaultProfile string // empty = none
 
 	CredentialsFile string
 }
@@ -79,10 +85,15 @@ func Load(args []string) (*Config, error) {
 	oidcClientID := fs.String("oidc-client-id", envOr("GLUE_OIDC_CLIENT_ID", ""), "OIDC client id")
 	oidcRedirectURL := fs.String("oidc-redirect-url", envOr("GLUE_OIDC_REDIRECT_URL", ""), "OIDC redirect URL, e.g. https://host/auth/callback")
 	oidcAdminGroup := fs.String("oidc-admin-group", envOr("GLUE_OIDC_ADMIN_GROUP", ""), "IdP group whose members are admins (empty = nobody is admin via OIDC)")
-	oidcDefaultProfile := fs.String("oidc-default-profile", envOr("GLUE_OIDC_DEFAULT_PROFILE", ""), "profile given to users created on first OIDC login")
+	defaultRole := fs.String("default-role", envOr("GLUE_DEFAULT_ROLE", "user"), "role for a NEW user (admin or user); an OIDC admin group still wins")
+	defaultProfile := fs.String("default-profile", envOr("GLUE_DEFAULT_PROFILE", envOr("GLUE_OIDC_DEFAULT_PROFILE", "")), "profile for a NEW user (empty = none; exact profile name)")
 
 	if err := fs.Parse(args); err != nil {
 		return nil, err
+	}
+
+	if *defaultRole != "admin" && *defaultRole != "user" {
+		return nil, fmt.Errorf("--default-role must be \"admin\" or \"user\", got %q", *defaultRole)
 	}
 
 	scheduleTickDur, err := time.ParseDuration(*scheduleTick)
@@ -120,7 +131,8 @@ func Load(args []string) (*Config, error) {
 		OIDCClientID:              *oidcClientID,
 		OIDCRedirectURL:           *oidcRedirectURL,
 		OIDCAdminGroup:            *oidcAdminGroup,
-		OIDCDefaultProfile:        *oidcDefaultProfile,
+		DefaultRole:               *defaultRole,
+		DefaultProfile:            *defaultProfile,
 		CredentialsFile:           *credentialsFile,
 	}
 

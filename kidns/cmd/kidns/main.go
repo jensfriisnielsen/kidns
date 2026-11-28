@@ -366,10 +366,9 @@ func runPasswd(args []string) error {
 	user, err := st.GetUserByUsername(*username)
 	switch {
 	case errors.Is(err, store.ErrNotFound):
-		user = &store.User{Username: *username, Role: store.RoleUser, ProfileID: profileID, PasswordHash: auth.HashPassword(pw)}
-		if *role != "" {
-			user.Role = *role
-		}
+		// No role or profile is posted unless it was asked for: the CLI carries no
+		// default of its own, and the store applies its own (role "user").
+		user = &store.User{Username: *username, Role: *role, ProfileID: profileID, PasswordHash: auth.HashPassword(pw)}
 		if err := st.CreateUser(user); err != nil {
 			return fmt.Errorf("creating user: %w", err)
 		}

@@ -50,8 +50,8 @@ mapping, admin-by-group, no duplicate on re-login, rebinding refusal);
    switch`). PR #38 also bumped mon's kidns input, so the same activation deploys the
    newer binary (with the UI and the modeled options). Until then `kidns.jaoa.dk` still
    signs people in with local passwords.
-2. **Decide** the default profile for new SSO users
-   (`services.kidns-glue.oidc.defaultProfile`) and keep the shared password as
+2. **Decide** the default profile for new SSO users (the top-level
+   `services.kidns-glue.defaultProfile`) and keep the shared password as
    break-glass (recommended - yes).
 
 ## Resume checklist (do these in order)
@@ -88,7 +88,7 @@ Done:
 1. ~~`OIDC_CLIENT_SECRET` in the `kidns-glue-env` sops secret~~ **DONE** (friis/mon).
 2. ~~model the options + wire mon~~ **DONE**: `services.kidns-glue.oidc` is a modeled
    option group in `nixos/modules/glue.nix` - `enable`, `issuer`, `clientId`,
-   `redirectUrl`, `adminGroup`, `defaultProfile`, and the secret as either `clientSecret`
+   `redirectUrl`, `adminGroup`, and the secret as either `clientSecret`
    (literal env `GLUE_OIDC_CLIENT_SECRET`) or `clientSecretFile` (a file, handed over via
    systemd LoadCredential, surfaced as `GLUE_OIDC_CLIENT_SECRET_PATH`; preferred, e.g. a
    sops secret). mon keeps only a thin `mon.kidnsOIDC.enable` gate and sets the values on

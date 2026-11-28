@@ -117,23 +117,29 @@ The service knows *people*, not just devices.
     clientId         = "kidns";
     redirectUrl      = "https://kidns.example/auth/callback";
     # adminGroup     = "kidns-admin";  # members become admins; unset = nobody is
-    # defaultProfile = "kids";         # profile given to people created on first login
     # clientSecret   = "...";          # literal (readable from the unit env)
     clientSecretFile = "/run/secrets/kidns-oidc-client-secret";  # preferred: a file, e.g. a sops secret
   };
+
+  # Defaults the SERVICE applies when it provisions a NEW user (a person's first
+  # OIDC login); an OIDC admin group still wins over `defaultRole`. These are
+  # backend defaults - the `kidns passwd` CLI only sets what you pass explicitly.
+  defaultRole    = "user";   # "admin" or "user"
+  defaultProfile = "kids";   # exact profile name; "" = none
   ```
-  Running the binary directly, the same knobs are the env vars `GLUE_OIDC_ISSUER`,
-  `GLUE_OIDC_CLIENT_ID`, `GLUE_OIDC_REDIRECT_URL`, `GLUE_OIDC_ADMIN_GROUP`,
-  `GLUE_OIDC_DEFAULT_PROFILE`, plus the secret as either `GLUE_OIDC_CLIENT_SECRET`
-  (literal) or `GLUE_OIDC_CLIENT_SECRET_PATH` (a file holding only the secret; wins over
-  the literal). The legacy `OIDC_CLIENT_SECRET` in the credentials file still works.
-  The IdP client needs the redirect URI above; if you want IdP-driven admins it must
-  also put **groups** in the ID token (Keycloak: a Group Membership mapper). People are
-  provisioned on first login; a name already linked to a *different* subject is refused
-  rather than rebound.
+  Running the binary directly, the OIDC knobs are the env vars `GLUE_OIDC_ISSUER`,
+  `GLUE_OIDC_CLIENT_ID`, `GLUE_OIDC_REDIRECT_URL`, `GLUE_OIDC_ADMIN_GROUP`, plus the
+  secret as either `GLUE_OIDC_CLIENT_SECRET` (literal) or `GLUE_OIDC_CLIENT_SECRET_PATH`
+  (a file holding only the secret; wins over the literal). The new-user defaults are the
+  top-level `GLUE_DEFAULT_ROLE` / `GLUE_DEFAULT_PROFILE` (the older
+  `GLUE_OIDC_DEFAULT_PROFILE` is still read as a fallback); the legacy `OIDC_CLIENT_SECRET`
+  in the credentials file still works. The IdP client needs the redirect URI above; if you
+  want IdP-driven admins it must also put **groups** in the ID token (Keycloak: a Group
+  Membership mapper). People are provisioned on first login; a name already linked to a
+  *different* subject is refused rather than rebound.
 - **Roles**: `admin` or `user`; the shared household password is a **break-glass admin**,
   so an IdP outage cannot lock you out of your own DNS. Admins can set anyone's role from
-  the People page (`/users`); new people always start as `user`.
+  the People page (`/users`); new people start at `defaultRole` (default `user`).
 - **Source-IP tracking**: signing in records the address you came from (loopback/RFC1918/
   link-local/ULA/CGNAT only - a phone on mobile data is ignored) and, if no device already
   owns that address, **adopts it** as your device pointed at your profile. A manual

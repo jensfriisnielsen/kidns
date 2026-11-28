@@ -152,13 +152,14 @@ func newOIDCUI(t *testing.T, idp *fakeIDP) (*UI, *store.Store) {
 
 	tc := technitium.NewClient("http://tech.test:5380", "token", "app", "cls")
 	ui, err := New(Options{
-		Store:              st,
-		Technitium:         tc,
-		Scheduler:          scheduler.New(st, tc, time.Minute),
-		PasswordHash:       auth.HashPassword("unused"),
-		Sessions:           auth.NewSessionStore(),
-		OIDC:               provider,
-		OIDCDefaultProfile: "kids",
+		Store:          st,
+		Technitium:     tc,
+		Scheduler:      scheduler.New(st, tc, time.Minute),
+		PasswordHash:   auth.HashPassword("unused"),
+		Sessions:       auth.NewSessionStore(),
+		OIDC:           provider,
+		DefaultRole:    store.RoleUser,
+		DefaultProfile: "kids",
 	})
 	if err != nil {
 		t.Fatalf("new ui: %v", err)
@@ -267,6 +268,39 @@ func TestOIDCLoginFlow(t *testing.T) {
 	}
 	if len(users) != 1 {
 		t.Fatalf("user count = %d, want 1 (no duplicate on re-login)", len(users))
+	}
+}
+
+// TestOIDCDefaultRoleAppliedWithoutAdminGroup: a person who is NOT in the admin
+// group is provisioned with the configured default role (and default profile).
+func TestOIDCDefaultRoleAppliedWithoutAdminGroup(t *testing.T) {
+	idp := newFakeIDP(t, testClientID)
+	idp.groups = nil // no admin group membership
+	idp.idToken = idp.signIDToken(t)
+	ui, st := newOIDCUI(t, idp)
+
+	rec := do(ui, httptest.NewRequest(http.MethodGet, "/auth/login", nil))
+	state := ""
+	for _, c := range rec.Result().Cookies() {
+		if c.Name == oidcStateCookieName {
+			state = c.Value
+		}
+	}
+	cb := httptest.NewRequest(http.MethodGet, "/auth/callback?code=good-code&state="+url.QueryEscape(state), nil)
+	cb.AddCookie(&http.Cookie{Name: oidcStateCookieName, Value: state})
+	if rec := do(ui, cb); rec.Code != http.StatusSeeOther {
+		t.Fatalf("callback: code = %d, want 303", rec.Code)
+	}
+
+	user, err := st.GetUserByUsername("lea")
+	if err != nil {
+		t.Fatalf("user was not provisioned: %v", err)
+	}
+	if user.Role != store.RoleUser {
+		t.Fatalf("role = %q, want %q (the configured default)", user.Role, store.RoleUser)
+	}
+	if user.ProfileID == nil {
+		t.Fatal("provisioned user has no default profile")
 	}
 }
 

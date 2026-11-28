@@ -45,13 +45,14 @@ const oidcStateCookieName = "kidns_oidc_state"
 
 // Options configures the UI.
 type Options struct {
-	Store              *store.Store
-	Technitium         *technitium.Client
-	Scheduler          *scheduler.Scheduler
-	PasswordHash       string
-	Sessions           *auth.SessionStore
-	OIDC               *oidc.Provider // nil = single-sign-on disabled
-	OIDCDefaultProfile string         // profile given to users created on first SSO login
+	Store          *store.Store
+	Technitium     *technitium.Client
+	Scheduler      *scheduler.Scheduler
+	PasswordHash   string
+	Sessions       *auth.SessionStore
+	OIDC           *oidc.Provider // nil = single-sign-on disabled
+	DefaultRole    string         // role for a new user when nothing else sets one ("" = user)
+	DefaultProfile string         // profile for a new user (empty = none)
 }
 
 // UI serves the HTML front end.
@@ -62,8 +63,9 @@ type UI struct {
 	password string
 	sessions *auth.SessionStore
 
-	oidc               *oidc.Provider
-	oidcDefaultProfile string
+	oidc           *oidc.Provider
+	defaultRole    string
+	defaultProfile string
 
 	pages  map[string]*template.Template
 	static http.Handler
@@ -92,15 +94,16 @@ func New(opt Options) (*UI, error) {
 		return nil, err
 	}
 	u := &UI{
-		st:                 opt.Store,
-		tc:                 opt.Technitium,
-		sched:              opt.Scheduler,
-		password:           opt.PasswordHash,
-		sessions:           opt.Sessions,
-		oidc:               opt.OIDC,
-		oidcDefaultProfile: opt.OIDCDefaultProfile,
-		pages:              pages,
-		static:             http.FileServer(http.FS(assets)),
+		st:             opt.Store,
+		tc:             opt.Technitium,
+		sched:          opt.Scheduler,
+		password:       opt.PasswordHash,
+		sessions:       opt.Sessions,
+		oidc:           opt.OIDC,
+		defaultRole:    opt.DefaultRole,
+		defaultProfile: opt.DefaultProfile,
+		pages:          pages,
+		static:         http.FileServer(http.FS(assets)),
 	}
 	u.routes()
 	return u, nil
@@ -397,15 +400,18 @@ func (u *UI) userForIdentity(ident oidc.Identity) (*store.User, error) {
 		return nil, err
 	}
 
-	role := store.RoleUser
+	role := u.defaultRole
+	if role == "" {
+		role = store.RoleUser
+	}
 	if u.oidc.IsAdmin(ident) {
-		role = store.RoleAdmin
+		role = store.RoleAdmin // an admin group always wins over the default
 	}
 	user = &store.User{Username: ident.Username, Role: role, OIDCSubject: ident.Subject}
-	if u.oidcDefaultProfile != "" {
-		p, err := u.profileByName(u.oidcDefaultProfile)
+	if u.defaultProfile != "" {
+		p, err := u.profileByName(u.defaultProfile)
 		if err != nil {
-			log.Printf("webui: oidc default profile %q unusable: %v", u.oidcDefaultProfile, err)
+			log.Printf("webui: default profile %q unusable: %v", u.defaultProfile, err)
 		} else {
 			id := p.ID
 			user.ProfileID = &id

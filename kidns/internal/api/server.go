@@ -100,13 +100,14 @@ func (s *Server) routes() {
 	// more specific /api/v1/... patterns above still win. A template error
 	// disables only the UI, never the API.
 	if ui, err := webui.New(webui.Options{
-		Store:              s.st,
-		Technitium:         s.tc,
-		Scheduler:          s.sched,
-		PasswordHash:       s.cfg.SharedPasswordHash,
-		Sessions:           s.sessions,
-		OIDC:               s.idp,
-		OIDCDefaultProfile: s.cfg.OIDCDefaultProfile,
+		Store:          s.st,
+		Technitium:     s.tc,
+		Scheduler:      s.sched,
+		PasswordHash:   s.cfg.SharedPasswordHash,
+		Sessions:       s.sessions,
+		OIDC:           s.idp,
+		DefaultRole:    s.cfg.DefaultRole,
+		DefaultProfile: s.cfg.DefaultProfile,
 	}); err != nil {
 		log.Printf("api: web UI disabled: %v", err)
 	} else {

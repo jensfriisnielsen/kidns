@@ -7,6 +7,11 @@ let
   # client-secret file (if configured) is handed over this way, so it can stay
   # root-only on disk while the DynamicUser still reads it.
   credentialsDir = "/run/credentials/kidns-glue.service";
+
+  # Profile for new users: the top-level option wins; the deprecated
+  # `oidc.defaultProfile` alias is honoured for back-compat when it is unset.
+  effectiveDefaultProfile =
+    if cfg.defaultProfile != "" then cfg.defaultProfile else cfg.oidc.defaultProfile;
 in
 {
   options.services.kidns-glue = {
@@ -112,6 +117,29 @@ in
       description = "Go duration string: how often the alerter polls Technitium's query log for ntfy alerting.";
     };
 
+    defaultRole = mkOption {
+      type = types.enum [ "admin" "user" ];
+      default = "user";
+      description = ''
+        Role the SERVICE gives a NEW user it provisions (a person's first OIDC
+        login) when nothing else sets one. An OIDC admin group (see
+        `oidc.adminGroup`) still takes precedence: a member always becomes
+        `admin`. The `kidns passwd` CLI does NOT use this - it sets only what you
+        pass explicitly and otherwise leaves the store's own default in place.
+      '';
+    };
+
+    defaultProfile = mkOption {
+      type = types.str;
+      default = "";
+      description = ''
+        Profile the SERVICE gives a NEW user it provisions (a person's first OIDC
+        login). Empty (the default) means no profile. Matched by EXACT profile
+        name; if no such profile exists the user is provisioned with no profile
+        and the service logs a warning. The `kidns passwd` CLI does NOT use this.
+      '';
+    };
+
     gitState = {
       enable = mkEnableOption "mirroring the policy state to a git repository (see README's \"Git-synced state\")";
 
@@ -183,7 +211,7 @@ in
       defaultProfile = mkOption {
         type = types.str;
         default = "";
-        description = "Profile given to people created on their first OIDC login (empty = none).";
+        description = "Deprecated: use the top-level `services.kidns-glue.defaultProfile` instead. Kept as an alias.";
       };
 
       clientSecret = mkOption {
@@ -239,7 +267,9 @@ in
         GLUE_NTFY_TOPIC = cfg.ntfyTopic;
         GLUE_SCHEDULE_TICK_INTERVAL = cfg.scheduleTickInterval;
         GLUE_LOG_POLL_INTERVAL = cfg.logPollInterval;
+        GLUE_DEFAULT_ROLE = cfg.defaultRole;
       } // cfg.extraEnvironment
+        // optionalAttrs (effectiveDefaultProfile != "") { GLUE_DEFAULT_PROFILE = effectiveDefaultProfile; }
         // optionalAttrs cfg.gitState.enable {
           GLUE_GIT_STATE_DIR = cfg.gitState.directory;
           GLUE_GIT_STATE_FILE = cfg.gitState.file;
@@ -256,7 +286,6 @@ in
             GLUE_OIDC_REDIRECT_URL = cfg.oidc.redirectUrl;
           }
           // optionalAttrs (cfg.oidc.adminGroup != "") { GLUE_OIDC_ADMIN_GROUP = cfg.oidc.adminGroup; }
-          // optionalAttrs (cfg.oidc.defaultProfile != "") { GLUE_OIDC_DEFAULT_PROFILE = cfg.oidc.defaultProfile; }
           // optionalAttrs (cfg.oidc.clientSecret != "") { GLUE_OIDC_CLIENT_SECRET = cfg.oidc.clientSecret; }
           // optionalAttrs (cfg.oidc.clientSecretFile != null) { GLUE_OIDC_CLIENT_SECRET_PATH = "${credentialsDir}/oidc-client-secret"; }
         );
